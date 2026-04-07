@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(file *)",
+      "Bash(ffprobe *)",
+      "Bash(ffmpeg *)",
+      "Read(//tmp/**)",
+      "Bash(do *)",
+      "Bash(done)",
+      "Bash(go *)"
+    ]
+  },
+  "$version": 3
+}
