@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebRTC Video Share</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #0f0f0f;
+    color: #e0e0e0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+  }
+  h1 {
+    font-size: 1.5rem;
+    margin-bottom: 16px;
+    color: #fff;
+  }
+  .controls {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 20px;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+  }
+  label {
+    font-size: 0.85rem;
+    color: #aaa;
+  }
+  select, input, button {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #1a1a1a;
+    color: #e0e0e0;
+    font-size: 0.9rem;
+  }
+  button {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  button:hover { background: #1d4ed8; }
+  button:disabled { background: #444; border-color: #444; cursor: default; }
+  button.stop { background: #dc2626; border-color: #dc2626; }
+  button.stop:hover { background: #b91c1c; }
+  .status {
+    font-size: 0.8rem;
+    padding: 4px 10px;
+    border-radius: 12px;
+    background: #1a1a1a;
+    color: #888;
+  }
+  .status.connected { color: #22c55e; }
+  .status.error { color: #ef4444; }
+  .videos {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    width: 100%;
+    max-width: 1200px;
+    margin-top: 10px;
+  }
+  .video-box {
+    position: relative;
+    background: #1a1a1a;
+    border-radius: 12px;
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+  }
+  .video-box video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .video-box .label {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(0,0,0,0.6);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    color: #ccc;
+  }
+  .video-box .placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #555;
+    font-size: 0.9rem;
+  }
+  @media (max-width: 700px) {
+    .videos { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<h1>WebRTC Video Share</h1>
+
+<div class="controls">
+  <div>
+    <label for="room">Room</label><br>
+    <input type="text" id="room" value="default" style="width:120px">
+  </div>
+  <div>
+    <label for="cameraSelect">Camera</label><br>
+    <select id="cameraSelect"><option value="">— loading —</option></select>
+  </div>
+  <div style="display:flex; flex-direction:column; gap:4px;">
+    <button id="startBtn">Start Sharing</button>
+    <button id="stopBtn" class="stop" disabled>Stop</button>
+  </div>
+  <div class="status" id="status">Disconnected</div>
+</div>
+
+<div class="videos">
+  <div class="video-box">
+    <video id="localVideo" autoplay muted playsinline></video>
+    <div class="label">Your Camera</div>
+    <div class="placeholder" id="localPlaceholder">Select a camera and click Start Sharing</div>
+  </div>
+  <div class="video-box">
+    <video id="remoteVideo" autoplay playsinline></video>
+    <div class="label">Remote Stream</div>
+    <div class="placeholder" id="remotePlaceholder">Waiting for remote peer…</div>
+  </div>
+</div>
+
+<script>
+const SIGNALING_URL_BASE = "ws://localhost:8080/join";
+
+const roomInput       = document.getElementById("room");
+const cameraSelect    = document.getElementById("cameraSelect");
+const startBtn        = document.getElementById("startBtn");
+const stopBtn         = document.getElementById("stopBtn");
+const statusEl        = document.getElementById("status");
+const localVideo      = document.getElementById("localVideo");
+const remoteVideo     = document.getElementById("remoteVideo");
+const localPH         = document.getElementById("localPlaceholder");
+const remotePH        = document.getElementById("remotePlaceholder");
+
+let ws = null;
+let localStream = null;
+let pc = null;
+let isInitiator = false;
+let peerJoined = false;
+let cameraDevices = []; // Store actual devices
+
+// ---------- Camera enumeration ----------
+async function enumerateCameras() {
+  cameraSelect.innerHTML = "<option value=\"\">— loading —</option>";
+  try {
+    const probe = await navigator.mediaDevices.getUserMedia({ video: true });
+    probe.getTracks().forEach(t => t.stop());
+  } catch (e) {
+    cameraSelect.innerHTML = "<option value=\"\">Camera permission denied</option>";
+    return;
+  }
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  cameraDevices = devices.filter(d => d.kind === "videoinput");
+  cameraSelect.innerHTML = "";
+  if (cameraDevices.length === 0) {
+    cameraSelect.innerHTML = "<option value=\"\">No cameras found</option>";
+    return;
+  }
+  cameraDevices.forEach((c, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i); // Use index instead of deviceId
+    opt.textContent = c.label || `Camera ${i + 1}`;
+    cameraSelect.appendChild(opt);
+  });
+  cameraSelect.value = "0";
+}
+enumerateCameras();
+
+// ---------- Status helpers ----------
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = "status" + (cls ? " " + cls : "");
+}
+
+// ---------- Signaling WebSocket ----------
+function connectSignaling() {
+  const url = `${SIGNALING_URL_BASE}?room=${encodeURIComponent(roomInput.value)}`;
+  ws = new WebSocket(url);
+
+  ws.onopen = () => { setStatus("Connected to signaling server", "connected"); };
+  ws.onclose = () => { setStatus("Disconnected", ""); pc && pc.close(); pc = null; };
+  ws.onerror = () => { setStatus("Signaling error", "error"); };
+
+  ws.onmessage = async (evt) => {
+    const msg = JSON.parse(evt.data);
+    if (msg.type === "join") {
+      // A peer joined – if we haven't started negotiating, we're the initiator
+      if (!pc) {
+        isInitiator = true;
+        await createPeerConnection();
+        await sendOffer();
+      }
+      return;
+    }
+    if (msg.type === "offer") {
+      await createPeerConnection();
+      await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      ws.send(JSON.stringify({ type: "answer", data: answer, room: roomInput.value }));
+    } else if (msg.type === "answer") {
+      await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+    } else if (msg.type === "candidate" && msg.data) {
+      await pc.addIceCandidate(new RTCIceCandidate(msg.data));
+    }
+  };
+}
+
+// ---------- PeerConnection ----------
+const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+async function createPeerConnection() {
+  pc = new RTCPeerConnection(rtcConfig);
+
+  // Add local tracks
+  if (localStream) {
+    localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+  }
+
+  // Remote stream
+  pc.ontrack = (evt) => {
+    remoteVideo.srcObject = evt.streams[0];
+    remotePH.style.display = "none";
+  };
+
+  // ICE candidates → signal
+  pc.onicecandidate = (evt) => {
+    if (evt.candidate && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "candidate", data: evt.candidate.toJSON(), room: roomInput.value }));
+    }
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") setStatus("Connected to peer", "connected");
+    else if (pc.connectionState === "disconnected" || pc.connectionState === "failed")
+      setStatus("Peer disconnected", "error");
+  };
+}
+
+async function sendOffer() {
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  ws.send(JSON.stringify({ type: "offer", data: offer, room: roomInput.value }));
+}
+
+// ---------- Start / Stop ----------
+startBtn.onclick = async () => {
+  const cameraIndex = parseInt(cameraSelect.value, 10);
+  if (isNaN(cameraIndex) || cameraIndex >= cameraDevices.length) {
+    setStatus("Select a camera first", "error");
+    return;
+  }
+
+  try {
+    const device = cameraDevices[cameraIndex];
+    const constraints = { video: true, audio: true };
+    if (device.deviceId) {
+      constraints.video = { deviceId: { exact: device.deviceId } };
+    }
+    localStream = await navigator.mediaDevices.getUserMedia(constraints);
+    localVideo.srcObject = localStream;
+    localPH.style.display = "none";
+  } catch (e) {
+    setStatus("Camera error: " + e.message, "error");
+    return;
+  }
+
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  cameraSelect.disabled = true;
+
+  connectSignaling();
+};
+
+stopBtn.onclick = () => {
+  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+  if (pc) { pc.close(); pc = null; }
+  if (ws) { ws.close(); ws = null; }
+  localVideo.srcObject = null;
+  remoteVideo.srcObject = null;
+  localPH.style.display = "";
+  remotePH.style.display = "";
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  cameraSelect.disabled = false;
+  isInitiator = false;
+  peerJoined = false;
+  setStatus("Stopped", "");
+};
+</script>
+</body>
+</html>

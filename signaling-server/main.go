@@ -26,17 +26,17 @@ type Client struct {
 
 // SignalingServer manages WebSocket connections and message routing
 type SignalingServer struct {
-	clients    map[*Client]bool
-	rooms      map[string]map[*Client]bool
-	mutex      sync.RWMutex
-	upgrader   websocket.Upgrader
+	clients  map[*Client]bool
+	rooms    map[string]map[*Client]bool
+	mutex    sync.RWMutex
+	upgrader websocket.Upgrader
 }
 
 // NewSignalingServer creates a new signaling server
 func NewSignalingServer() *SignalingServer {
 	return &SignalingServer{
-		clients:  make(map[*Client]bool),
-		rooms:    make(map[string]map[*Client]bool),
+		clients: make(map[*Client]bool),
+		rooms:   make(map[string]map[*Client]bool),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return true // Allow all origins for simplicity
@@ -200,6 +200,18 @@ func (s *SignalingServer) handleJoinRoom(w http.ResponseWriter, r *http.Request)
 	}
 	s.rooms[room][client] = true
 	client.room = room
+
+	// Notify existing clients in the room that a new peer has joined
+	for c := range s.rooms[room] {
+		if c != client {
+			joinMsg, _ := json.Marshal(SignalMessage{Type: "join", Data: map[string]string{"status": "peer_joined"}, Room: room})
+			select {
+			case c.send <- joinMsg:
+			default:
+				log.Printf("Failed to send join message to client %p", c)
+			}
+		}
+	}
 	s.mutex.Unlock()
 
 	log.Printf("Client %p joined room: %s", client, room)
