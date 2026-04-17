@@ -1,6 +1,6 @@
 # PiStreamer
 
-Lightweight WebRTC video/audio streamer for Raspberry Pi. Captures from V4L2 camera and ALSA microphone, streams to any browser via WebRTC using the companion signaling server.
+Lightweight WebRTC video/audio streamer for Raspberry Pi. Captures from camera and microphone, streams to any browser via WebRTC using the companion signaling server.
 
 ## Architecture
 
@@ -8,20 +8,23 @@ Lightweight WebRTC video/audio streamer for Raspberry Pi. Captures from V4L2 cam
 Pi (camera + mic)  ──WebRTC──>  Signaling Server (Go/WS)  <──WebRTC──>  Browser (index.html)
 ```
 
-- **PiStreamer** (`pi-stream/`): Runs on the Pi. Captures video via V4L2 and audio via ALSA (`arecord`), publishes via WebRTC.
+- **PiStreamer** (`pi-stream/`): Runs on the Pi. Uses `ffmpeg` for video capture and `arecord` for audio, publishes via WebRTC.
 - **Signaling Server** (`signaling-server/`): WebSocket relay that exchanges SDP offers/answers and ICE candidates between peers.
 - **Viewer** (`index.html`): Browser-based viewer that connects to the same room and receives the stream.
 
 ## Prerequisites on the Pi
 
 ```bash
-# Required: ALSA utilities for audio capture
-sudo apt install -y alsa-utils
+sudo apt install -y ffmpeg alsa-utils
+```
 
-# Verify camera is detected
+Verify devices:
+
+```bash
+# List cameras
 v4l2-ctl --list-devices
 
-# Verify mic works
+# Test mic
 arecord -f S16_LE -r 48000 -c 2 -d 3 test.wav
 ```
 
@@ -30,17 +33,19 @@ arecord -f S16_LE -r 48000 -c 2 -d 3 test.wav
 ### Cross-compile from macOS/Linux
 
 ```bash
-# For Raspberry Pi 3/4 (32-bit ARMv7)
+# For Raspberry Pi 3/4 (32-bit ARMv6)
 make pi
 
 # For Raspberry Pi 3/4/5 (64-bit)
 make pi64
+
+# For Linux x86_64
+make x86_64
 ```
 
 ### Build directly on the Pi
 
 ```bash
-# Install Go on the Pi first, then:
 make build
 ```
 
@@ -51,25 +56,20 @@ make build
 ```bash
 cd signaling-server
 go run main.go
-# Server starts on :8080
 ```
 
 ### 2. Serve the viewer HTML
 
-```bash
-# Any static file server works, e.g.:
-python3 -m http.server 8080
-# Or open index.html directly in a browser
-```
+Open `index.html` in a browser (or serve with `python3 -m http.server`).
 
 ### 3. Run PiStreamer on the Pi
 
 ```bash
-# Default: connects to ws://localhost:8080, room "default"
-sudo ./pi-stream
+# Defaults: ws://localhost:8080, room "default", /dev/video0
+./pi-stream
 
 # Custom options
-sudo ./pi-stream \
+./pi-stream \
   -signaling ws://192.168.1.100:8080 \
   -room living-room \
   -video /dev/video0 \
@@ -79,9 +79,9 @@ sudo ./pi-stream \
   -fps 30
 ```
 
-### 4. Open the viewer in a browser
+### 4. Open the viewer
 
-Open `index.html` and set the signaling URL to match your server (edit the `SIGNALING_URL_BASE` constant in the HTML). Enter the same room name and click **Start Sharing** to establish the WebRTC connection.
+Enter the same room name in the browser viewer and click **Start Sharing**.
 
 ## Flags
 
@@ -97,16 +97,15 @@ Open `index.html` and set the signaling URL to match your server (edit the `SIGN
 
 ## Notes
 
-- **Requires `sudo`** on the Pi for V4L2 device access.
-- Video pixel format: tries MJPEG first (compressed = less CPU), falls back to YUYV.
-- Audio: uses `arecord` subprocess (no cgo/libasound link dependency).
-- The binary is statically linked (~10MB stripped) — just copy and run.
-- If no camera or mic is available, the streamer continues without that track.
+- **Video**: Uses `ffmpeg` subprocess to capture from V4L2 and encode H.264 Annex B. NAL units are parsed and sent via WebRTC.
+- **Audio**: Uses `arecord` subprocess (no cgo/libasound dependency).
+- Binary is ~12MB stripped. Just copy and run.
+- If no camera or mic is available, it continues without that track.
 
 ## Deploy to Pi over SSH
 
 ```bash
 make install
 # Then on the Pi:
-sudo ~/pi-stream
+./pi-stream
 ```
