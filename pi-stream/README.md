@@ -89,7 +89,9 @@ Enter the same room name in the browser viewer and click **Start Sharing**.
 |------|---------|-------------|
 | `-signaling` | `ws://localhost:8080` | Signaling server WebSocket URL |
 | `-room` | `default` | Room name (must match viewer) |
-| `-video` | `/dev/video0` | V4L2 video device |
+| `-video` | `/dev/video0` | V4L2 video device (when videosource=camera) |
+| `-videosource` | `camera` | Video source: 'camera' or 'file' |
+| `-videofile` | `video.mp4` | Video file to stream (when videosource=file) |
 | `-audio` | `default` | ALSA audio device |
 | `-width` | `640` | Video width |
 | `-height` | `480` | Video height |
@@ -97,10 +99,10 @@ Enter the same room name in the browser viewer and click **Start Sharing**.
 
 ## Notes
 
-- **Video**: Uses `ffmpeg` subprocess to capture from V4L2 and encode H.264 Annex B. NAL units are parsed and sent via WebRTC.
-- **Audio**: Uses `arecord` subprocess (no cgo/libasound dependency).
+- **Video**: Uses `ffmpeg` subprocess to capture from V4L2 or video file and encode H.264 Annex B. NAL units are parsed and sent via WebRTC.
+- **Audio**: Uses `arecord` subprocess (no cgo/libasound dependency) or extracts audio from video file.
 - Binary is ~12MB stripped. Just copy and run.
-- If no camera or mic is available, it continues without that track.
+- If no camera/mic or video file is available, it continues without that track.
 
 ## Deploy to Pi over SSH
 

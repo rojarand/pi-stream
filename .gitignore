@@ -1,1 +1,47 @@
-pi-stream-cpp
+# Binaries for programs and plugins
+*.exe
+*.dll
+*.so
+*.dylib
+*.out
+*.bin
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Go workspace
+GOPATH/
+bin/
+
+# Project-local packages stored inside the project's src tree
+pkg/
+
+# Build and coverage output
+coverage.out
+cover.html
+profile.out
+
+# Dependency manager
+Godeps/
+vendor/
+
+# Go modules
+go.mod.bak
+go.sum.bak
+
+# Built programs
+*.app
+
+# Debug files
+debug/
+_debug/
+
+# Log files
+*.log
+
+# Environment specific files
+.env
+config.local

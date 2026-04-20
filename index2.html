@@ -118,7 +118,7 @@
 </div>
 
 <div class="video-container">
-  <video id="remoteVideo" autoplay playsinline></video>
+  <video id="remoteVideo" autoplay playsinline muted></video>
   <div class="placeholder" id="placeholder">
     <svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
     <span>Waiting for Pi stream…</span>
@@ -167,10 +167,9 @@ async function connect() {
 
   ws.onopen = () => {
     setStatus("Connected to signaling", "connected");
-    logEvent("Connected, sending offer");
-    // Browser is always the offerer — Pi-stream answers
+    logEvent("Connected, waiting for offer from sender");
+    // Create peer connection to receive the offer from the sender
     createPeerConnection();
-    sendOffer(room);
   };
 
   ws.onclose = () => {
@@ -184,9 +183,26 @@ async function connect() {
 
   ws.onmessage = async (evt) => {
     const msg = JSON.parse(evt.data);
-    if (msg.type === "answer") {
-      logEvent("Answer received from Pi");
+    if (msg.type === "offer") {
+      logEvent("Offer received from sender");
+      
+      // Set the remote description (the offer from the sender)
       await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+      
+      // Create an answer
+      const answer = await pc.createAnswer();
+      
+      // Set the local description to the answer
+      await pc.setLocalDescription(answer);
+      
+      // Send the answer back to the sender
+      ws.send(JSON.stringify({
+        type: 'answer',
+        data: pc.localDescription,
+        room: roomInput.value,
+      }));
+      
+      logEvent("Answer sent to sender");
     } else if (msg.type === "candidate" && msg.data) {
       try {
         await pc.addIceCandidate(new RTCIceCandidate(msg.data));
@@ -194,7 +210,6 @@ async function connect() {
         console.warn("Bad ICE candidate:", e);
       }
     }
-    // Ignore "join" messages (we're the offerer)
   };
 
   connectBtn.disabled = true;
@@ -319,31 +334,12 @@ function cleanup() {
   roomInput.disabled = false;
 }
 
-connectBtn.onclick = connect;
+connectBtn.addEventListener("click", connect);
+disconnectBtn.addEventListener("click", disconnect);
 
-disconnectBtn.onclick = () => {
-  cleanup();
-  setStatus("Disconnected", "");
-};
-
-const copyLogsBtn = document.getElementById("copyLogsBtn");
-copyLogsBtn.onclick = async () => {
-  const logText = logEl.innerText.trim();
-  if (!logText) {
-    copyLogsBtn.textContent = "❌ No logs";
-    setTimeout(() => copyLogsBtn.textContent = "📋 Copy Logs", 1500);
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(logText);
-    copyLogsBtn.textContent = "✅ Copied!";
-    setTimeout(() => copyLogsBtn.textContent = "📋 Copy Logs", 1500);
-  } catch (e) {
-    copyLogsBtn.textContent = "❌ Failed";
-    setTimeout(() => copyLogsBtn.textContent = "📋 Copy Logs", 1500);
-    logEvent(`Copy failed: ${e.message}`);
-  }
-};
+document.getElementById("copyLogsBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText(logEl.innerText);
+});
 </script>
 </body>
 </html>

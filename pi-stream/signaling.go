@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,12 +23,15 @@ type SignalingClient struct {
 	room  string
 	msgCh chan *SignalMessage
 	done  chan struct{}
+	mutex sync.Mutex // Protects concurrent writes to WebSocket
 }
 
 // NewSignalingClient creates a new signaling client
 func NewSignalingClient(signalingURL, room string) (*SignalingClient, error) {
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
+		ReadBufferSize:   1024,
+		WriteBufferSize:  1024,
 	}
 
 	url := signalingURL + "/join?room=" + room
@@ -53,8 +57,14 @@ func (sc *SignalingClient) readLoop() {
 	for {
 		_, data, err := sc.conn.ReadMessage()
 		if err != nil {
-			log.Printf("Signaling read error: %v", err)
-			return
+			select {
+			case <-sc.done:
+				// Channel was closed, exit gracefully
+				return
+			default:
+				log.Printf("Signaling read error: %v", err)
+				return
+			}
 		}
 
 		var msg SignalMessage
@@ -73,6 +83,9 @@ func (sc *SignalingClient) readLoop() {
 
 // Send sends a signaling message
 func (sc *SignalingClient) Send(msg *SignalMessage) error {
+	sc.mutex.Lock()
+	defer sc.mutex.Unlock()
+	
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err

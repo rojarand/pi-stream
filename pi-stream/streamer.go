@@ -13,11 +13,19 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
+// MediaReader is a common interface for both camera and file video readers
+type MediaReader interface {
+	Read(p []byte) (int, error)
+	Close() error
+}
+
 // PiStreamer handles video/audio capture and WebRTC publishing
 type PiStreamer struct {
 	signalingURL string
 	room         string
+	videoSource  string      // "camera" or "file"
 	videoDevice  string
+	videoFile    string
 	audioDevice  string
 	fps          int
 	width        int
@@ -27,22 +35,25 @@ type PiStreamer struct {
 	signaling   *SignalingClient
 	videoTrack  *webrtc.TrackLocalStaticSample
 	audioTrack  *webrtc.TrackLocalStaticSample
-	videoReader *VideoReader
+	videoReader MediaReader  // Using the common interface
 	audioReader *AudioReader
 	running     bool
 	wg          sync.WaitGroup
 }
 
 // NewPiStreamer creates a new PiStreamer
-func NewPiStreamer(signalingURL, room, videoDevice, audioDevice string, fps, width, height int) *PiStreamer {
+func NewPiStreamer(signalingURL, room, videoSource, videoDevice, videoFile, audioDevice string, fps, width, height int) *PiStreamer {
 	return &PiStreamer{
 		signalingURL: signalingURL,
 		room:         room,
+		videoSource:  videoSource,
 		videoDevice:  videoDevice,
+		videoFile:    videoFile,
 		audioDevice:  audioDevice,
 		fps:          fps,
 		width:        width,
 		height:       height,
+		running:      true,
 	}
 }
 
@@ -74,31 +85,7 @@ func (p *PiStreamer) Start() error {
 		return fmt.Errorf("audio track: %w", err)
 	}
 
-	// Open video capture
-	p.videoReader, err = openCamera(p.videoDevice, p.width, p.height, p.fps)
-	if err != nil {
-		log.Printf("No video: %v (continuing without video)", err)
-		p.videoReader = nil
-	} else {
-		p.running = true // Set before goroutines to avoid race
-		p.wg.Add(1)
-		go p.startVideoCapture()
-	}
-
-	// Open audio capture
-	p.audioReader, err = openMic(p.audioDevice)
-	if err != nil {
-		log.Printf("No audio: %v (continuing without audio)", err)
-		p.audioReader = nil
-	} else {
-		p.running = true
-		p.wg.Add(1)
-		go p.startAudioCapture()
-	}
-
-	if p.videoReader == nil && p.audioReader == nil {
-		p.running = true
-	}
+	log.Printf("Created video and audio tracks")
 
 	// Process signaling messages
 	for msg := range p.signaling.msgCh {
@@ -108,7 +95,47 @@ func (p *PiStreamer) Start() error {
 
 		switch msg.Type {
 		case "join":
-			log.Printf("Browser joined room - creating offer")
+			log.Printf("Browser joined room - initializing video/audio and creating offer")
+			// Initialize video reader if not already initialized
+			if p.videoReader == nil {
+				if p.videoSource == "file" {
+					videoFileReader, err := openVideoFile(p.videoFile)
+					if err != nil {
+						log.Printf("No video file: %v (continuing without video)", err)
+						p.videoReader = nil
+					} else {
+						log.Printf("Video file initialized successfully: %s", p.videoFile)
+						p.videoReader = videoFileReader
+						p.wg.Add(1)
+						go p.startVideoCapture()
+					}
+				} else {
+					videoReader, err := openCamera(p.videoDevice, p.width, p.height, p.fps)
+					if err != nil {
+						log.Printf("No video: %v (continuing without video)", err)
+						p.videoReader = nil
+					} else {
+						log.Printf("Video capture initialized successfully")
+						p.videoReader = videoReader
+						p.wg.Add(1)
+						go p.startVideoCapture()
+					}
+				}
+			}
+			
+			// Initialize audio reader if not already initialized
+			if p.audioReader == nil {
+				p.audioReader, err = openMic(p.audioDevice)
+				if err != nil {
+					log.Printf("No audio: %v (continuing without audio)", err)
+					p.audioReader = nil
+				} else {
+					log.Printf("Audio capture initialized successfully")
+					p.wg.Add(1)
+					go p.startAudioCapture()
+				}
+			}
+			
 			if err := p.handleJoin(msg); err != nil {
 				log.Printf("Join error: %v", err)
 			}
@@ -118,10 +145,12 @@ func (p *PiStreamer) Start() error {
 				log.Printf("Offer error: %v", err)
 			}
 		case "answer":
+			log.Printf("Received answer from peer")
 			if err := p.handleAnswer(msg); err != nil {
 				log.Printf("Answer error: %v", err)
 			}
 		case "candidate":
+			log.Printf("Received ICE candidate")
 			if err := p.handleCandidate(msg); err != nil {
 				log.Printf("Candidate error: %v", err)
 			}
@@ -149,11 +178,11 @@ func (p *PiStreamer) Stop() {
 	if p.signaling != nil {
 		p.signaling.Close()
 	}
-	// 3. Kill arecord → unblocks audio read
+	// 3. Close audio reader
 	if p.audioReader != nil {
 		p.audioReader.Close()
 	}
-	// 4. Kill ffmpeg → unblocks video read
+	// 4. Close video reader
 	if p.videoReader != nil {
 		p.videoReader.Close()
 	}
@@ -176,13 +205,17 @@ func (p *PiStreamer) createPeerConnection() error {
 	}
 
 	if _, err := pc.AddTrack(p.videoTrack); err != nil {
+		log.Printf("Error adding video track: %v", err)
 		pc.Close()
 		return err
 	}
 	if _, err := pc.AddTrack(p.audioTrack); err != nil {
+		log.Printf("Error adding audio track: %v", err)
 		pc.Close()
 		return err
 	}
+
+	log.Printf("Added video and audio tracks to peer connection")
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil || !p.running {
@@ -201,11 +234,15 @@ func (p *PiStreamer) createPeerConnection() error {
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		log.Printf("WebRTC: %s", state)
+		log.Printf("WebRTC connection state: %s", state)
 		if state == webrtc.PeerConnectionStateFailed ||
 			state == webrtc.PeerConnectionStateDisconnected {
 			p.running = false
 		}
+	})
+	
+	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		log.Printf("Peer tried to add track with codec: %s", track.Codec().MimeType)
 	})
 
 	p.pc = pc
@@ -322,7 +359,7 @@ func (p *PiStreamer) handleCandidate(msg *SignalMessage) error {
 	return p.pc.AddICECandidate(candidate)
 }
 
-// startVideoCapture reads H.264 Annex B NAL units from ffmpeg, converts to AVCC, and sends to WebRTC
+// startVideoCapture reads H.264 Annex B NAL units from video source, converts to AVCC, and sends to WebRTC
 func (p *PiStreamer) startVideoCapture() {
 	defer p.wg.Done()
 
@@ -333,6 +370,7 @@ func (p *PiStreamer) startVideoCapture() {
 	var ppsNAL []byte      // PPS (NAL type 8) - cached for keyframes
 	frameCount := 0
 	nalLogCount := 0
+	spssent := false         // Track if SPS/PPS have been sent at least once
 
 	for {
 		if !p.running {
@@ -343,9 +381,22 @@ func (p *PiStreamer) startVideoCapture() {
 		b, err := reader.ReadByte()
 		if err != nil {
 			if err == io.EOF {
+				log.Println("Video capture ended (EOF)")
+				// For file readers, loop back to the beginning
+				if fileReader, ok := p.videoReader.(*VideoFileReader); ok {
+					log.Println("Restarting video file from beginning")
+					_, seekErr := fileReader.file.Seek(0, 0)
+					if seekErr != nil {
+						log.Printf("Error seeking to beginning of file: %v", seekErr)
+						return
+					}
+					// Create a new buffered reader for the reset file
+					reader = bufio.NewReader(p.videoReader)
+					continue
+				}
 				return
 			}
-			log.Printf("Video read: %v", err)
+			log.Printf("Video read error: %v", err)
 			return
 		}
 		nalBuf = append(nalBuf, b)
@@ -361,101 +412,223 @@ func (p *PiStreamer) startVideoCapture() {
 		}
 
 		if startCodeLen == 0 {
+			// Limit buffer size to prevent memory issues
+			if len(nalBuf) > 10*1024*1024 {
+				log.Printf("NAL buffer too large (%d), resetting", len(nalBuf))
+				nalBuf = nil
+				frameNALs = frameNALs[:0]
+			}
 			continue
 		}
 
-		// Found start code — process the previous NAL unit
+		// Found start code — process the previous NAL unit if we have one
 		if len(nalBuf) > startCodeLen {
-			rawNAL := nalBuf[startCodeLen : len(nalBuf)-startCodeLen]
-			if len(rawNAL) > 0 {
-				nalType := rawNAL[0] & 0x1F
-
-				// Log first few NAL types for debugging
-				if nalLogCount < 20 {
-					log.Printf("Video: NAL[%d] type=%d (%s), size=%d", nalLogCount, nalType, nalTypeName(nalType), len(rawNAL))
-					nalLogCount++
-				}
-
-				// Cache SPS/PPS for inclusion with keyframes
-				if nalType == 7 {
-					spsNAL = make([]byte, len(rawNAL))
-					copy(spsNAL, rawNAL)
-					log.Printf("Video: Cached SPS, size=%d", len(spsNAL))
-				} else if nalType == 8 {
-					ppsNAL = make([]byte, len(rawNAL))
-					copy(ppsNAL, rawNAL)
-					log.Printf("Video: Cached PPS, size=%d", len(ppsNAL))
-				}
-
-				frameNALs = append(frameNALs, rawNAL)
-
-				// IDR (5) or slice (1) means frame is complete
-				if nalType == 1 || nalType == 5 {
-					frameCount++
-					if frameCount <= 10 || frameCount%30 == 0 {
-						isKeyframe := nalType == 5
-						totalSize := 0
-						for _, n := range frameNALs {
-							totalSize += len(n)
+			// Extract the previous NAL unit (everything before the start code)
+			prevNAL := nalBuf[:len(nalBuf)-startCodeLen]
+			
+			// Only process if we have actual data (not just the start code at the beginning)
+			if len(prevNAL) > 0 {
+				// Determine if this is the first NAL in the stream (may start with start code)
+				if len(prevNAL) >= 4 && prevNAL[0] == 0 && prevNAL[1] == 0 && 
+				   ((prevNAL[2] == 0 && prevNAL[3] == 1) || (prevNAL[2] == 1)) {
+					// This looks like a start code at the beginning, skip it
+					if len(prevNAL) == 4 || len(prevNAL) == 3 {
+						// This is just a start code, nothing to process
+					} else {
+						// There's more data after the start code, extract the actual NAL
+						if prevNAL[2] == 0 { // 4-byte start code (00 00 00 01)
+							prevNAL = prevNAL[4:]
+						} else { // 3-byte start code (00 00 01)
+							prevNAL = prevNAL[3:]
 						}
-						log.Printf("Video frame #%d: %d NALs, total=%d bytes, keyframe=%v (type=%d), SPS=%v, PPS=%v",
-							frameCount, len(frameNALs), totalSize, isKeyframe, nalType, spsNAL != nil, ppsNAL != nil)
+						
+						if len(prevNAL) > 0 {
+							nalType := prevNAL[0] & 0x1F
+
+							// Log first few NAL types for debugging
+							if nalLogCount < 50 {  // Increase initial logging
+								log.Printf("Video: NAL[%d] type=%d (%s), size=%d", nalLogCount, nalType, nalTypeName(nalType), len(prevNAL))
+								nalLogCount++
+							}
+
+							// Cache SPS/PPS for inclusion with keyframes
+							if nalType == 7 {
+								spsNAL = make([]byte, len(prevNAL))
+								copy(spsNAL, prevNAL)
+								log.Printf("Video: Cached SPS, size=%d", len(spsNAL))
+							} else if nalType == 8 {
+								ppsNAL = make([]byte, len(prevNAL))
+								copy(ppsNAL, prevNAL)
+								log.Printf("Video: Cached PPS, size=%d", len(ppsNAL))
+							}
+
+							frameNALs = append(frameNALs, prevNAL)
+
+							// IDR (5) or slice (1) means frame is complete
+							if nalType == 1 || nalType == 5 {
+								frameCount++
+								
+								if frameCount <= 10 || frameCount%30 == 0 {
+									isKeyframe := nalType == 5
+									totalSize := 0
+									for _, n := range frameNALs {
+										totalSize += len(n)
+									}
+									log.Printf("Video frame #%d: %d NALs, total=%d bytes, keyframe=%v (type=%d), SPS=%v, PPS=%v",
+										frameCount, len(frameNALs), totalSize, isKeyframe, nalType, spsNAL != nil, ppsNAL != nil)
+								}
+
+								// Build AVCC sample: prepend SPS/PPS if available, then frame NALs
+								var avccSample []byte
+
+								// For the very first packet, or for IDR frames when SPS/PPS haven't been sent yet,
+								// include SPS/PPS headers to ensure browser can decode the video
+								if !spssent || (nalType == 5 && spsNAL != nil && ppsNAL != nil) {
+									if spsNAL != nil && ppsNAL != nil {
+										// Prepend SPS and PPS to the sample
+										avcc := make([]byte, 4+len(spsNAL))
+										avcc[0] = byte(len(spsNAL) >> 24)
+										avcc[1] = byte(len(spsNAL) >> 16)
+										avcc[2] = byte(len(spsNAL) >> 8)
+										avcc[3] = byte(len(spsNAL))
+										copy(avcc[4:], spsNAL)
+										avccSample = append(avccSample, avcc...)
+
+										avcc = make([]byte, 4+len(ppsNAL))
+										avcc[0] = byte(len(ppsNAL) >> 24)
+										avcc[1] = byte(len(ppsNAL) >> 16)
+										avcc[2] = byte(len(ppsNAL) >> 8)
+										avcc[3] = byte(len(ppsNAL))
+										copy(avcc[4:], ppsNAL)
+										avccSample = append(avccSample, avcc...)
+
+										// Mark that we've sent SPS/PPS at least once
+										if !spssent {
+											spssent = true
+											log.Printf("SPS/PPS sent with first frame")
+										}
+									}
+								}
+
+								// Add all frame NALs
+								for _, nal := range frameNALs {
+									avcc := make([]byte, 4+len(nal))
+									avcc[0] = byte(len(nal) >> 24)
+									avcc[1] = byte(len(nal) >> 16)
+									avcc[2] = byte(len(nal) >> 8)
+									avcc[3] = byte(len(nal))
+									copy(avcc[4:], nal)
+									avccSample = append(avccSample, avcc...)
+								}
+
+								if err := p.videoTrack.WriteSample(media.Sample{
+									Data:     avccSample,
+									Duration: time.Duration(1000/p.fps) * time.Millisecond, // Match FPS
+								}); err != nil {
+									log.Printf("Video write error: %v", err)
+									return
+								}
+
+								frameNALs = frameNALs[:0]
+							}
+						}
+					}
+				} else {
+					// Regular NAL unit (not starting with a start code)
+					nalType := prevNAL[0] & 0x1F
+
+					// Log first few NAL types for debugging
+					if nalLogCount < 50 {  // Increase initial logging
+						log.Printf("Video: NAL[%d] type=%d (%s), size=%d", nalLogCount, nalType, nalTypeName(nalType), len(prevNAL))
+						nalLogCount++
 					}
 
-					// Build AVCC sample: prepend SPS/PPS if available, then frame NALs
-					var avccSample []byte
-
-					// Always prepend SPS/PPS when available so browser can decode
-					if spsNAL != nil {
-						avcc := make([]byte, 4+len(spsNAL))
-						avcc[0] = byte(len(spsNAL) >> 24)
-						avcc[1] = byte(len(spsNAL) >> 16)
-						avcc[2] = byte(len(spsNAL) >> 8)
-						avcc[3] = byte(len(spsNAL))
-						copy(avcc[4:], spsNAL)
-						avccSample = append(avccSample, avcc...)
-					}
-					if ppsNAL != nil {
-						avcc := make([]byte, 4+len(ppsNAL))
-						avcc[0] = byte(len(ppsNAL) >> 24)
-						avcc[1] = byte(len(ppsNAL) >> 16)
-						avcc[2] = byte(len(ppsNAL) >> 8)
-						avcc[3] = byte(len(ppsNAL))
-						copy(avcc[4:], ppsNAL)
-						avccSample = append(avccSample, avcc...)
+					// Cache SPS/PPS for inclusion with keyframes
+					if nalType == 7 {
+						spsNAL = make([]byte, len(prevNAL))
+						copy(spsNAL, prevNAL)
+						log.Printf("Video: Cached SPS, size=%d", len(spsNAL))
+					} else if nalType == 8 {
+						ppsNAL = make([]byte, len(prevNAL))
+						copy(ppsNAL, prevNAL)
+						log.Printf("Video: Cached PPS, size=%d", len(ppsNAL))
 					}
 
-					// Add all frame NALs
-					for _, nal := range frameNALs {
-						avcc := make([]byte, 4+len(nal))
-						avcc[0] = byte(len(nal) >> 24)
-						avcc[1] = byte(len(nal) >> 16)
-						avcc[2] = byte(len(nal) >> 8)
-						avcc[3] = byte(len(nal))
-						copy(avcc[4:], nal)
-						avccSample = append(avccSample, avcc...)
-					}
+					frameNALs = append(frameNALs, prevNAL)
 
-					if err := p.videoTrack.WriteSample(media.Sample{
-						Data:     avccSample,
-						Duration: 33 * time.Millisecond,
-					}); err != nil {
-						log.Printf("Video write: %v", err)
-						return
-					}
+					// IDR (5) or slice (1) means frame is complete
+					if nalType == 1 || nalType == 5 {
+						frameCount++
+						
+						if frameCount <= 10 || frameCount%30 == 0 {
+							isKeyframe := nalType == 5
+							totalSize := 0
+							for _, n := range frameNALs {
+								totalSize += len(n)
+							}
+							log.Printf("Video frame #%d: %d NALs, total=%d bytes, keyframe=%v (type=%d), SPS=%v, PPS=%v",
+								frameCount, len(frameNALs), totalSize, isKeyframe, nalType, spsNAL != nil, ppsNAL != nil)
+						}
 
-					frameNALs = frameNALs[:0]
+						// Build AVCC sample: prepend SPS/PPS if available, then frame NALs
+						var avccSample []byte
+
+						// For the very first packet, or for IDR frames when SPS/PPS haven't been sent yet,
+						// include SPS/PPS headers to ensure browser can decode the video
+						if !spssent || (nalType == 5 && spsNAL != nil && ppsNAL != nil) {
+							if spsNAL != nil && ppsNAL != nil {
+								// Prepend SPS and PPS to the sample
+								avcc := make([]byte, 4+len(spsNAL))
+								avcc[0] = byte(len(spsNAL) >> 24)
+								avcc[1] = byte(len(spsNAL) >> 16)
+								avcc[2] = byte(len(spsNAL) >> 8)
+								avcc[3] = byte(len(spsNAL))
+								copy(avcc[4:], spsNAL)
+								avccSample = append(avccSample, avcc...)
+
+								avcc = make([]byte, 4+len(ppsNAL))
+								avcc[0] = byte(len(ppsNAL) >> 24)
+								avcc[1] = byte(len(ppsNAL) >> 16)
+								avcc[2] = byte(len(ppsNAL) >> 8)
+								avcc[3] = byte(len(ppsNAL))
+								copy(avcc[4:], ppsNAL)
+								avccSample = append(avccSample, avcc...)
+
+								// Mark that we've sent SPS/PPS at least once
+								if !spssent {
+									spssent = true
+									log.Printf("SPS/PPS sent with first frame")
+								}
+							}
+						}
+
+						// Add all frame NALs
+						for _, nal := range frameNALs {
+							avcc := make([]byte, 4+len(nal))
+							avcc[0] = byte(len(nal) >> 24)
+							avcc[1] = byte(len(nal) >> 16)
+							avcc[2] = byte(len(nal) >> 8)
+							avcc[3] = byte(len(nal))
+							copy(avcc[4:], nal)
+							avccSample = append(avccSample, avcc...)
+						}
+
+						if err := p.videoTrack.WriteSample(media.Sample{
+							Data:     avccSample,
+							Duration: time.Duration(1000/p.fps) * time.Millisecond, // Match FPS
+						}); err != nil {
+							log.Printf("Video write error: %v", err)
+							return
+						}
+
+						frameNALs = frameNALs[:0]
+					}
 				}
 			}
 		}
+		
+		// Keep only the start code in the buffer to look for next NAL
 		nalBuf = nalBuf[len(nalBuf)-startCodeLen:]
-
-		// Cap buffer size
-		if len(nalBuf) > 10*1024*1024 {
-			log.Printf("NAL buffer too large, resetting")
-			nalBuf = nil
-			frameNALs = frameNALs[:0]
-		}
 	}
 }
 

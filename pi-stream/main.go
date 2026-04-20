@@ -12,6 +12,8 @@ func main() {
 	signalingURL := flag.String("signaling", "ws://localhost:8080", "Signaling server base URL")
 	room := flag.String("room", "default", "Room name")
 	videoDevice := flag.String("video", "/dev/video0", "V4L2 video device")
+	videoSource := flag.String("videosource", "camera", "Video source: 'camera' or 'file'")
+	videoFile := flag.String("videofile", "video.mp4", "Video file to stream when videosource=file")
 	audioDevice := flag.String("audio", "default", "ALSA audio device")
 	fps := flag.Int("fps", 24, "Video FPS")
 	width := flag.Int("width", 640, "Video width")
@@ -21,10 +23,15 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.Println("=== PiStreamer ===")
 	log.Printf("Signaling: %s | Room: %s", *signalingURL, *room)
-	log.Printf("Video: %s %dx%d@%d", *videoDevice, *width, *height, *fps)
+	log.Printf("Video source: %s", *videoSource)
+	if *videoSource == "camera" {
+		log.Printf("Video device: %s %dx%d@%d", *videoDevice, *width, *height, *fps)
+	} else {
+		log.Printf("Video file: %s", *videoFile)
+	}
 	log.Printf("Audio: %s", *audioDevice)
 
-	streamer := NewPiStreamer(*signalingURL, *room, *videoDevice, *audioDevice, *fps, *width, *height)
+	streamer := NewPiStreamer(*signalingURL, *room, *videoSource, *videoDevice, *videoFile, *audioDevice, *fps, *width, *height)
 
 	// Graceful shutdown
 	sigCh := make(chan os.Signal, 1)
