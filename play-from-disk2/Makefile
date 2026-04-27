@@ -22,7 +22,7 @@ help:
 	@echo 'Management commands for play-from-disk2:'
 	@echo ''
 	@echo '  build    - Compile the application for current platform'
-	@echo '  run      - Run the application (requires output.ivf file)'
+	@echo '  run      - Run the application (streams from /dev/video0 by default)'
 	@echo '  clean    - Remove built binaries'
 	@echo '  pi       - Cross-compile for Raspberry Pi (ARMv6, 32-bit)'
 	@echo '  pi64     - Cross-compile for Raspberry Pi 64-bit'
@@ -47,11 +47,7 @@ x86_64:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o $(BINARY_NAME)-linux-amd64 -ldflags="-s -w" .
 
 run: $(BINARY_NAME)
-	@if [ ! -f "output.ivf" ]; then \
-		echo "ERROR: output.ivf not found. Please create a VP8 IVF video file first."; \
-		exit 1; \
-	fi
-	@echo "Running $(APP_NAME)... Press Ctrl+C to stop."
+	@echo "Running $(APP_NAME) streaming from /dev/video0... Press Ctrl+C to stop."
 	./$(BINARY_NAME)
 
 serve:

@@ -1,0 +1,284 @@
+        <script>
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const statusDiv = document.getElementById('status');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const placeholder = document.getElementById('placeholder');
+        const logEl = document.getElementById('log');
+        const serverInput = document.getElementById('server');
+        const roomInput = document.getElementById('room');
+        const copyLogsBtn = document.getElementById('copyLogsBtn');
+        
+        let ws = null;
+        let pc = null;
+        
+        function logEvent(msg) {
+            const ts = new Date().toLocaleTimeString();
+            logEl.innerHTML += `<div>[${ts}] ${msg}</div>`;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+        
+        function setStatus(text, cls) {
+            statusDiv.textContent = text;
+            statusDiv.className = "status" + (cls ? " " + cls : "");
+        }
+        
+        async function connect() {
+            const server = serverInput.value.trim();
+            const room = roomInput.value.trim();
+            if (!server || !room) {
+                setStatus("Server and room required", "error");
+                return;
+            }
+
+            const url = `ws://${server}/join?room=${encodeURIComponent(room)}`;
+            
+            // Create RTCPeerConnection
+            pc = new RTCPeerConnection({
+                iceServers: [
+                    { urls: 'stun:stun.l.google.com:19302' }
+                ]
+            });
+            
+            // Handle incoming tracks
+            pc.ontrack = function(event) {
+                logEvent(`ontrack fired! kind=${event.track.kind}, id=${event.track.id}, label=${event.track.label}`);
+                logEvent(`Stream count: ${event.streams.length}`);
+                event.streams.forEach((s, i) => {
+                  logEvent(`Stream[${i}] id=${s.id}, tracks=${s.getTracks().map(t => `${t.kind}:${t.id}`).join(", ")}`);
+                });
+                
+                // Assign the stream to the video element
+                remoteVideo.srcObject = event.streams[0];
+                logEvent(`Set remoteVideo.srcObject, tracks: ${event.streams[0].getTracks().length}`);
+                
+                // Track state monitoring
+                event.track.onmute = () => logEvent(`Track ${event.track.kind} muted`);
+                event.track.onunmute = () => logEvent(`Track ${event.track.kind} unmuted`);
+                event.track.onended = () => logEvent(`Track ${event.track.kind} ended`);
+                
+                placeholder.style.display = "none";
+                setStatus("Stream received", "connected");
+                
+                // Force a play attempt after setting srcObject
+                const playPromise = remoteVideo.play();
+                if (playPromise !== undefined) {
+                  playPromise.then(() => {
+                    logEvent("Video playback started successfully");
+                  }).catch(error => {
+                    logEvent(`Video play failed: ${error.message}`);
+                    // Show controls if autoplay is blocked
+                    remoteVideo.controls = true;
+                  });
+                }
+                
+                // Check if video dimensions update over time
+                let checksLeft = 30; // Check for up to 15 seconds
+                const checkInterval = setInterval(() => {
+                    if (remoteVideo.videoWidth > 0 && remoteVideo.videoHeight > 0) {
+                        logEvent(`Video dimensions updated: ${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+                        clearInterval(checkInterval);
+                    } else {
+                        checksLeft--;
+                        if (checksLeft <= 0) {
+                            logEvent("Video dimensions remained 0x0 after 15 seconds");
+                            clearInterval(checkInterval);
+                            // Try to play again
+                            const retryPlayPromise = remoteVideo.play();
+                            if (retryPlayPromise !== undefined) {
+                                retryPlayPromise.catch(error => {
+                                    logEvent(`Retry video play failed: ${error.message}`);
+                                    // Prompt user to click play
+                                    remoteVideo.controls = true;
+                                });
+                            }
+                        }
+                    }
+                }, 500); // Check every 500ms
+            };
+            
+            // Handle ICE candidates
+            pc.onicecandidate = function(event) {
+                if (event.candidate) {
+                    logEvent(`Sending ICE: ${event.candidate.candidate.substring(0, 60)}`);
+                    
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({
+                            type: 'candidate',
+                            data: event.candidate,
+                            room: roomInput.value,
+                        }));
+                    }
+                }
+            };
+            
+            // Handle connection state changes
+            pc.onconnectionstatechange = function() {
+                logEvent(`Connection state: ${pc.connectionState}`);
+                
+                switch(pc.connectionState) {
+                    case 'connected':
+                        setStatus('Connected!', 'connected');
+                        break;
+                    case 'disconnected':
+                    case 'failed':
+                        setStatus('Connection failed', 'error');
+                        break;
+                    case 'connecting':
+                        setStatus('Connecting...', '');
+                        break;
+                }
+            };
+            
+            // Connect to signaling server
+            ws = new WebSocket(url);
+            
+            ws.onopen = function() {
+                setStatus('Connected to signaling', 'connected');
+                logEvent("Connected, waiting for offer from sender");
+            };
+            
+            ws.onmessage = function(event) {
+                const message = JSON.parse(event.data);
+                
+                if (message.type === "offer") {
+                    logEvent("Offer received from sender");
+                    
+                    // Set the remote description (the offer from the sender)
+                    pc.setRemoteDescription(new RTCSessionDescription(message.data))
+                        .then(() => {
+                            // Create an answer
+                            return pc.createAnswer();
+                        })
+                        .then(answer => {
+                            // Set the local description to the answer
+                            return pc.setLocalDescription(answer);
+                        })
+                        .then(() => {
+                            // Send the answer back to the sender
+                            ws.send(JSON.stringify({
+                                type: 'answer',
+                                data: pc.localDescription,
+                                room: roomInput.value
+                            }));
+                            
+                            logEvent('Answer sent to sender');
+                        })
+                        .catch(error => {
+                            console.error('Error during offer processing:', error);
+                            logEvent('Error during offer processing: ' + error.message);
+                            setStatus('Error during offer processing', 'error');
+                        });
+                } else if (message.type === "candidate" && message.data) {
+                    try {
+                        pc.addIceCandidate(new RTCIceCandidate(message.data));
+                    } catch (e) {
+                        console.warn("Bad ICE candidate:", e);
+                        logEvent(`Error adding ICE candidate: ${e.message}`);
+                    }
+                }
+            };
+            
+            ws.onclose = function() {
+                setStatus('Disconnected from signaling server', 'error');
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                serverInput.disabled = false;
+                roomInput.disabled = false;
+            };
+            
+            ws.onerror = function(error) {
+                console.error('WebSocket error:', error);
+                setStatus('Connection error', 'error');
+            };
+            
+            // Enable/disable buttons
+            connectBtn.disabled = true;
+            disconnectBtn.disabled = false;
+            serverInput.disabled = true;
+            roomInput.disabled = true;
+        }
+        
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+            
+            if (pc) {
+                pc.close();
+                pc = null;
+            }
+            
+            remoteVideo.srcObject = null;
+            placeholder.style.display = "";
+            logEl.innerHTML = "";
+            
+            // Enable/disable buttons
+            connectBtn.disabled = false;
+            disconnectBtn.disabled = true;
+            serverInput.disabled = false;
+            roomInput.disabled = false;
+            
+            setStatus('Disconnected', '');
+        }
+        
+        // Event listeners for buttons
+        connectBtn.addEventListener('click', connect);
+        disconnectBtn.addEventListener('click', disconnect);
+        
+        copyLogsBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(logEl.innerText)
+                .then(() => {
+                    // Visual feedback that logs were copied
+                    const originalText = copyLogsBtn.textContent;
+                    copyLogsBtn.textContent = 'Copied!';
+                    setTimeout(() => {
+                        copyLogsBtn.textContent = originalText;
+                    }, 2000);
+                })
+                .catch(err => {
+                    console.error('Failed to copy logs: ', err);
+                    alert('Failed to copy logs: ' + err);
+                });
+        });
+        
+        // Video element event listeners to debug playback
+        remoteVideo.addEventListener("loadedmetadata", () => {
+            logEvent(`loadedmetadata: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}, duration=${remoteVideo.duration}`);
+        });
+        
+        remoteVideo.addEventListener("canplay", () => {
+            logEvent(`canplay: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+        });
+        
+        remoteVideo.addEventListener("canplaythrough", () => {
+            logEvent(`canplaythrough: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+        });
+        
+        remoteVideo.addEventListener("play", () => {
+            logEvent(`play started: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+        });
+        
+        remoteVideo.addEventListener("playing", () => {
+            logEvent(`playing: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+        });
+        
+        remoteVideo.addEventListener("error", (e) => {
+            logEvent(`video ERROR: ${e.type}, error code=${remoteVideo.error?.code}, message=${remoteVideo.error?.message}`);
+        });
+        
+        remoteVideo.addEventListener("waiting", () => {
+            logEvent("waiting for video data...");
+        });
+        
+        remoteVideo.addEventListener("stalled", () => {
+            logEvent("video stalled - no data arriving");
+        });
+        
+        remoteVideo.addEventListener("resize", () => {
+            logEvent(`video resize: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+        });
+    </script>
+</body>
+</html>

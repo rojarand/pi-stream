@@ -118,10 +118,10 @@
 </div>
 
 <div class="video-container">
-  <video id="remoteVideo" autoplay playsinline muted></video>
+  <video id="remoteVideo" autoplay playsinline muted controls></video>
   <div class="placeholder" id="placeholder">
     <svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
-    <span>Waiting for Pi stream…</span>
+    <span>Waiting for stream…</span>
   </div>
 </div>
 
@@ -239,6 +239,18 @@ async function createPeerConnection() {
     remoteVideo.srcObject = evt.streams[0];
     logEvent(`Set remoteVideo.srcObject, tracks: ${evt.streams[0].getTracks().length}`);
     
+    // Force a play attempt after setting srcObject
+    const playPromise = remoteVideo.play();
+    if (playPromise !== undefined) {
+      playPromise.then(() => {
+        logEvent("Video playback started successfully");
+      }).catch(error => {
+        logEvent(`Video play failed: ${error.message}`);
+        // Show controls if autoplay is blocked
+        remoteVideo.controls = true;
+      });
+    }
+    
     // Track state monitoring
     evt.track.onmute = () => logEvent(`Track ${evt.track.kind} muted`);
     evt.track.onunmute = () => logEvent(`Track ${evt.track.kind} unmuted`);
@@ -294,34 +306,6 @@ async function createPeerConnection() {
   };
 }
 
-async function sendOffer(room) {
-  const offer = await pc.createOffer();
-  logEvent(`createOffer: type=${offer.type}, SDP ${offer.sdp ? offer.sdp.length : "null"} chars`);
-  
-  await pc.setLocalDescription(offer);
-  logEvent(`setLocalDescription done, gathering state: ${pc.iceGatheringState}`);
-
-  // Wait for ICE gathering to produce a complete SDP
-  let sdp = pc.localDescription;
-  for (let i = 0; i < 20; i++) {
-    if (sdp && sdp.sdp && sdp.sdp.includes("ice-ufrag")) {
-      break;
-    }
-    logEvent(`ICE gathering... (${sdp ? sdp.sdp?.length || 0 : "null"} chars, state: ${pc.iceGatheringState})`);
-    await new Promise(r => setTimeout(r, 500));
-    sdp = pc.localDescription;
-  }
-
-  if (!sdp || !sdp.sdp) {
-    logEvent("ERROR: No SDP after gathering");
-    return;
-  }
-
-  logEvent(`SDP ready: ${sdp.sdp.length} chars`);
-  logEvent(`SDP preview: ${sdp.sdp.substring(0, 100).replace(/\n/g, " ")}`);
-  ws.send(JSON.stringify({ type: "offer", data: sdp, room }));
-}
-
 function cleanup() {
   if (pc) { pc.close(); pc = null; }
   if (ws) { ws.close(); ws = null; }
@@ -338,7 +322,19 @@ connectBtn.addEventListener("click", connect);
 disconnectBtn.addEventListener("click", disconnect);
 
 document.getElementById("copyLogsBtn").addEventListener("click", () => {
-  navigator.clipboard.writeText(logEl.innerText);
+  navigator.clipboard.writeText(logEl.innerText)
+    .then(() => {
+      // Visual feedback that logs were copied
+      const originalText = logEl.parentElement.querySelector('#copyLogsBtn').textContent;
+      logEl.parentElement.querySelector('#copyLogsBtn').textContent = 'Copied!';
+      setTimeout(() => {
+        logEl.parentElement.querySelector('#copyLogsBtn').textContent = originalText;
+      }, 2000);
+    })
+    .catch(err => {
+      console.error('Failed to copy logs: ', err);
+      alert('Failed to copy logs: ' + err);
+    });
 });
 </script>
 </body>

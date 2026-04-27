@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -18,9 +15,7 @@ import (
 )
 
 const (
-	videoFileName   = "output.ivf" // Default video file to stream
-	audioFileName   = "output.ogg" // Default audio file to stream
-	retryDelay      = 5 * time.Second
+	retryDelay = 5 * time.Second
 )
 
 // SignalMessage represents the signaling message format
@@ -175,6 +170,10 @@ func main() {
 	// Define command-line flags
 	defaultSignalAddr := "ws://192.168.0.174:8080/join?room=default"
 	signalAddr := flag.String("signal-addr", defaultSignalAddr, "Signaling server address")
+	videoDevice := flag.String("video-device", "/dev/video0", "Video capture device")
+	width := flag.Int("width", 640, "Video width")
+	height := flag.Int("height", 480, "Video height")
+	fps := flag.Int("fps", 30, "Video FPS")
 	flag.Parse()
 	
 	log.Printf("Starting play-from-disk2 application as a sender with signaling address: %s", *signalAddr)
@@ -248,37 +247,12 @@ func main() {
 	// Start listening for messages from signaling server
 	go signaler.Listen()
 
-	// Open the video file
-	videoFile, err := os.Open(videoFileName)
+	// Create video capture directly from device
+	videoCapture, err := NewVideoCapture(*videoDevice, *width, *height, *fps)
 	if err != nil {
-		panic(fmt.Sprintf("Failed to open video file %s: %v", videoFileName, err))
+		log.Fatalf("Failed to open video device %s: %v", *videoDevice, err)
 	}
-	defer videoFile.Close()
-
-	// Read and skip the IVF header
-	ivfHeader := make([]byte, 32) // IVF header is 32 bytes
-	_, err = videoFile.Read(ivfHeader)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to read IVF header: %v", err))
-	}
-	log.Printf("Successfully read IVF header from video file")
-
-	// Open the audio file if it exists
-	var audioFile *os.File
-	if _, err := os.Stat(audioFileName); err == nil {
-		audioFile, err = os.Open(audioFileName)
-		if err != nil {
-			panic(fmt.Sprintf("Failed to open audio file %s: %v", audioFileName, err))
-		}
-		defer audioFile.Close()
-		
-		// Skip OGG header if present
-		oggHeader := make([]byte, 32) // Skip OGG header
-		audioFile.Read(oggHeader)
-		log.Printf("Successfully opened audio file")
-	} else {
-		log.Printf("Audio file %s not found, will stream video only", audioFileName)
-	}
+	defer videoCapture.Close()
 
 	log.Println("Streaming service started, waiting for connections...")
 
@@ -317,27 +291,6 @@ func main() {
 		}
 		log.Println("Successfully added video track to peer connection")
 
-		// Create track for audio if file exists
-		var audioTrack *webrtc.TrackLocalStaticSample
-		if audioFile != nil {
-			audioTrack, err = webrtc.NewTrackLocalStaticSample(
-				webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-				"audio", "pion1")
-			if err != nil {
-				log.Printf("Failed to create audio track: %v", err)
-				panic(err)
-			}
-
-			_, err = peerConnection.AddTrack(audioTrack)
-			if err != nil {
-				log.Printf("Failed to add audio track: %v", err)
-				panic(err)
-			}
-			log.Println("Successfully added audio track to peer connection")
-		} else {
-			log.Printf("Audio file %s not found, streaming video only", audioFileName)
-		}
-
 		// Set the handler for ICE connection state
 		peerConnection.OnICEConnectionStateChange(func(connectionState webrtc.ICEConnectionState) {
 			log.Printf("ICE Connection State has changed to %s", connectionState.String())
@@ -370,7 +323,7 @@ func main() {
 		peerConnection.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 			if candidate != nil {
 				log.Printf("📨 Sending ICE candidate: %s", candidate.ToJSON().Candidate)
-				
+
 				// Send the candidate via signaling
 				msg := SignalMessage{
 					Type: "candidate",
@@ -446,10 +399,6 @@ func main() {
 				log.Println("Video streaming routine stopped")
 			}()
 			
-			// Save current position to reset file for each new connection
-			initialPos, _ := videoFile.Seek(0, 1) // Get current position
-			defer videoFile.Seek(initialPos, 0)   // Reset to initial position when done
-			
 			frameCount := 0
 			for {
 				// Check if the peer connection is still active
@@ -461,122 +410,42 @@ func main() {
 					return
 				}
 
-				// Read IVF frame header (12 bytes)
-				frameHeader := make([]byte, 12)
-				_, err := io.ReadFull(videoFile, frameHeader)
+				// Capture frame from video device
+				frame, err := videoCapture.CaptureFrame()
 				if err != nil {
-					if err == io.EOF {
-						// Loop back to beginning of file after skipping IVF header (32 bytes)
-						log.Println("Reached end of video file, looping back to beginning...")
-						videoFile.Seek(32, 0)
+					log.Printf("Error capturing frame: %v", err)
+					time.Sleep(time.Second / time.Duration(*fps))
+					continue
+				}
+
+				if frame != nil {
+					// Send the video frame
+					if err = videoTrack.WriteSample(media.Sample{
+						Data:     frame,
+						Duration: time.Second / time.Duration(*fps),
+					}); err != nil {
+						// If writing fails because connection closed, exit routine
+						connectionState := peerConnection.ConnectionState()
+						if connectionState == webrtc.PeerConnectionStateClosed {
+							log.Printf("Peer connection closed (%s), stopping video routine", connectionState.String())
+							return
+						}
+						log.Printf("Error writing video sample: %v", err)
 						continue
 					}
-					log.Printf("Error reading video frame header: %v", err)
-					continue
-				}
-
-				// Extract frame size
-				frameSize := binary.LittleEndian.Uint32(frameHeader[:4])
-				
-				// Read the frame data
-				frameData := make([]byte, frameSize)
-				_, err = io.ReadFull(videoFile, frameData)
-				if err != nil {
-					log.Printf("Error reading video frame: %v", err)
-					continue
-				}
-
-				// Send the VP8 frame
-				if err = videoTrack.WriteSample(media.Sample{Data: frameData, Duration: time.Second / 30}); err != nil {
-					// If writing fails because connection closed, exit routine
-					connectionState := peerConnection.ConnectionState()
-					if connectionState == webrtc.PeerConnectionStateClosed {
-						log.Printf("Peer connection closed (%s), stopping video routine", connectionState.String())
-						return
+					
+					frameCount++
+					if frameCount%30 == 0 { // Log every 30 frames
+						log.Printf("Sent %d video frames", frameCount)
 					}
-					log.Printf("Error writing video sample: %v", err)
-					continue
-				}
-				
-				frameCount++
-				if frameCount%30 == 0 { // Log every 30 frames
-					log.Printf("Sent %d video frames", frameCount)
 				}
 
-				// Sleep to maintain 30fps timing
-				time.Sleep(time.Second / 30)
+				// Small sleep to control frame rate
+				time.Sleep(time.Second / time.Duration(*fps))
 			}
 		}()
 
-		// Start pushing buffers on the audio track if present
-		audioRoutineStopped := make(chan bool)
-		if audioTrack != nil {
-			audioActive := &atomic.Value{}
-			audioActive.Store(true)
-			
-			go func() {
-				defer func() { 
-					audioActive.Store(false)
-					audioRoutineStopped <- true 
-					log.Println("Audio streaming routine stopped")
-				}()
-				
-				// Save current position to reset file for each new connection
-				initialPos, _ := audioFile.Seek(0, 1) // Get current position
-				defer audioFile.Seek(initialPos, 0)   // Reset to initial position when done
-				
-				packetCount := 0
-				for {
-					// Check if the peer connection is still active
-					connectionState := peerConnection.ConnectionState()
-					if connectionState == webrtc.PeerConnectionStateClosed ||
-					   connectionState == webrtc.PeerConnectionStateFailed ||
-					   connectionState == webrtc.PeerConnectionStateDisconnected {
-						log.Printf("Peer connection closed (%s), stopping audio routine", connectionState.String())
-						return
-					}
-
-					// Read audio frames from file
-					audioFrame, err := nextAudioFrame(audioFile)
-					if err != nil {
-						if err == io.EOF {
-							// Loop back to beginning of file, skip header again
-							log.Println("Reached end of audio file, looping back...")
-							audioFile.Seek(32, 0) // Skip OGG header
-							continue
-						}
-						log.Printf("Error reading audio frame: %v", err)
-						continue
-					}
-
-					if audioFrame != nil {
-						// Send the audio packet (Opus typically uses 20ms samples)
-						if err = audioTrack.WriteSample(media.Sample{Data: audioFrame, Duration: time.Millisecond * 20}); err != nil {
-							// If writing fails because connection closed, exit routine
-							if peerConnection.ConnectionState() == webrtc.PeerConnectionStateClosed {
-								log.Printf("Peer connection closed (%s), stopping audio routine", peerConnection.ConnectionState().String())
-								return
-							}
-							log.Printf("Error writing audio sample: %v", err)
-							continue
-						}
-						
-						packetCount++
-						if packetCount%50 == 0 { // Log every 50 packets
-							log.Printf("Sent %d audio packets", packetCount)
-						}
-					}
-
-					// Sleep to maintain audio timing
-					time.Sleep(time.Millisecond * 20)
-				}
-			}()
-		} else {
-			// If no audio track, create a dummy channel
-			go func() { audioRoutineStopped <- true }()
-		}
-
-		log.Println("Both video and audio streaming routines started, waiting for connection to end...")
+		log.Println("Video streaming routine started, waiting for connection to end...")
 		
 		// Wait for connection to close or routines to stop
 		// Only exit this when the connection truly ends
@@ -584,8 +453,6 @@ func main() {
 			select {
 			case <-videoRoutineStopped:
 				log.Println("Video routine has stopped")
-			case <-audioRoutineStopped:
-				log.Println("Audio routine has stopped")
 			}
 			
 			// Check if the peer connection is still active
@@ -609,15 +476,3 @@ func main() {
 	}
 }
 
-// nextAudioFrame reads the next audio frame from the file
-func nextAudioFrame(file *os.File) ([]byte, error) {
-	// Read an Opus packet (typically 40-1275 bytes)
-	// For simplicity, we'll read a fixed size buffer
-	buf := make([]byte, 960) // typical for Opus
-	n, err := file.Read(buf)
-	if err != nil {
-		return nil, err
-	}
-
-	return buf[:n], nil
-}
