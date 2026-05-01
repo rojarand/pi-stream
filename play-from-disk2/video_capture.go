@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"syscall"
 	"unsafe"
@@ -46,6 +47,19 @@ const (
 	V4L2_PIX_FMT_YUYV  = 0x56595559
 	V4L2_PIX_FMT_MJPEG = 0x47504A4D
 	V4L2_PIX_FMT_H264  = 0x34363248
+
+	// V4L2 field constants (from videodev2.h)
+	V4L2_FIELD_ANY          = 0
+	V4L2_FIELD_TOP          = 1
+	V4L2_FIELD_BOTTOM       = 2
+	V4L2_FIELD_INTERLACED   = 3
+	V4L2_FIELD_SEQ_TB       = 4
+	V4L2_FIELD_SEQ_BT       = 5
+	V4L2_FIELD_ALTERNATE    = 6
+	V4L2_FIELD_PROGRESSIVE  = 9
+	V4L2_FIELD_INTERLACED_TB = 7
+	V4L2_FIELD_INTERLACED_BT = 8
+	V4L2_FIELD_NONE         = V4L2_FIELD_PROGRESSIVE
 )
 
 // v4l2_capability represents the V4L2 capability structure
@@ -61,11 +75,11 @@ type v4l2_capability struct {
 
 // v4l2_format represents the V4L2 format structure
 type v4l2_format struct {
-	Type uint32
-	fmt  [200]byte // Union - we'll use a fixed size to cover all possible formats
+	Type uint32  // This corresponds to the 'type' field in C (avoiding reserved word)
+	fmt  [200]byte // Union part - this covers the variable portion
 }
 
-// v4l2_pix_format represents pixel format details
+// v4l2_pix_format represents pixel format details (packed layout to match C struct)
 type v4l2_pix_format struct {
 	width        uint32
 	height       uint32
@@ -79,8 +93,7 @@ type v4l2_pix_format struct {
 	encoding     uint32
 	plane_fmt    [64]uint32
 	num_planes   uint8
-	cf_bytesperline [64]uint32
-	reserved     [118]uint8
+	_reserved    [118]uint8  // Reserved space to match C struct size
 }
 
 // v4l2_requestbuffers represents the request buffers structure
@@ -181,6 +194,9 @@ func (vc *VideoCapture) initDevice() error {
 
 // setFormat sets the video format
 func (vc *VideoCapture) setFormat() error {
+	// Try different field values since some cameras prefer different values
+	fieldValues := []uint32{V4L2_FIELD_INTERLACED, V4L2_FIELD_NONE, V4L2_FIELD_ANY}
+	
 	var format v4l2_format
 	format.Type = V4L2_BUF_TYPE_VIDEO_CAPTURE
 
@@ -188,11 +204,33 @@ func (vc *VideoCapture) setFormat() error {
 	pix := (*v4l2_pix_format)(unsafe.Pointer(&format.fmt[0]))
 	pix.width = uint32(vc.width)
 	pix.height = uint32(vc.height)
-	pix.pixelformat = V4L2_PIX_FMT_YUYV // Use YUYV format as a common format
-	pix.field = 0                       // V4L2_FIELD_ANY
+	pix.pixelformat = V4L2_PIX_FMT_YUYV
 
+	// Try different field values until one works
+	for _, fieldValue := range fieldValues {
+		pix.field = fieldValue
+		
+		// Zero out reserved parts of the structure to prevent undefined behavior
+		for i := range pix.plane_fmt {
+			pix.plane_fmt[i] = 0
+		}
+		pix.num_planes = 0
+		for i := range pix._reserved {
+			pix._reserved[i] = 0
+		}
+
+		if err := vc.ioctl(VIDIOC_S_FMT, unsafe.Pointer(&format)); err != nil {
+			log.Printf("Attempt with field value %d failed: %v", fieldValue, err)
+			continue // Try next value
+		}
+		
+		log.Printf("Successfully set format with field value %d", fieldValue)
+		break
+	}
+
+	// Final attempt - if none worked, return error
 	if err := vc.ioctl(VIDIOC_S_FMT, unsafe.Pointer(&format)); err != nil {
-		return fmt.Errorf("failed to set format: %v", err)
+		return fmt.Errorf("failed to set format after trying different field values: %v", err)
 	}
 
 	// Update width/height from actual format if needed
