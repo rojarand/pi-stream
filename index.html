@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebRTC Video Share</title>
+<title>PiStream Viewer</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -50,8 +50,8 @@
   }
   button:hover { background: #1d4ed8; }
   button:disabled { background: #444; border-color: #444; cursor: default; }
-  button.stop { background: #dc2626; border-color: #dc2626; }
-  button.stop:hover { background: #b91c1c; }
+  button.disconnect { background: #dc2626; border-color: #dc2626; }
+  button.disconnect:hover { background: #b91c1c; }
   .status {
     font-size: 0.8rem;
     padding: 4px 10px;
@@ -61,252 +61,281 @@
   }
   .status.connected { color: #22c55e; }
   .status.error { color: #ef4444; }
-  .videos {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
+  .video-container {
     width: 100%;
     max-width: 1200px;
-    margin-top: 10px;
-  }
-  .video-box {
-    position: relative;
     background: #1a1a1a;
     border-radius: 12px;
     overflow: hidden;
     aspect-ratio: 16 / 9;
+    position: relative;
   }
-  .video-box video {
+  .video-container video {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
     display: block;
   }
-  .video-box .label {
-    position: absolute;
-    top: 10px;
-    left: 10px;
-    background: rgba(0,0,0,0.6);
-    padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    color: #ccc;
-  }
-  .video-box .placeholder {
+  .video-container .placeholder {
     position: absolute;
     inset: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     color: #555;
-    font-size: 0.9rem;
+    font-size: 1rem;
+    gap: 8px;
+  }
+  .video-container .placeholder svg {
+    width: 64px;
+    height: 64px;
+    fill: #333;
   }
   @media (max-width: 700px) {
-    .videos { grid-template-columns: 1fr; }
+    .controls { flex-direction: column; }
   }
 </style>
 </head>
 <body>
 
-<h1>WebRTC Video Share</h1>
+<h1>PiStream Viewer</h1>
 
 <div class="controls">
+  <div>
+    <label for="server">Server</label><br>
+    <input type="text" id="server" value="localhost:8080" style="width:180px">
+  </div>
   <div>
     <label for="room">Room</label><br>
     <input type="text" id="room" value="default" style="width:120px">
   </div>
-  <div>
-    <label for="cameraSelect">Camera</label><br>
-    <select id="cameraSelect"><option value="">— loading —</option></select>
-  </div>
   <div style="display:flex; flex-direction:column; gap:4px;">
-    <button id="startBtn">Start Sharing</button>
-    <button id="stopBtn" class="stop" disabled>Stop</button>
+    <button id="connectBtn">Connect</button>
+    <button id="disconnectBtn" class="disconnect" disabled>Disconnect</button>
   </div>
   <div class="status" id="status">Disconnected</div>
 </div>
 
-<div class="videos">
-  <div class="video-box">
-    <video id="localVideo" autoplay muted playsinline></video>
-    <div class="label">Your Camera</div>
-    <div class="placeholder" id="localPlaceholder">Select a camera and click Start Sharing</div>
-  </div>
-  <div class="video-box">
-    <video id="remoteVideo" autoplay playsinline></video>
-    <div class="label">Remote Stream</div>
-    <div class="placeholder" id="remotePlaceholder">Waiting for remote peer…</div>
+<div class="video-container">
+  <video id="remoteVideo" autoplay playsinline muted controls></video>
+  <div class="placeholder" id="placeholder">
+    <svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+    <span>Waiting for stream…</span>
   </div>
 </div>
 
-<script>
-const SIGNALING_URL_BASE = "ws://localhost:8080/join";
+<div style="margin-top:12px;max-width:1200px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+  <div id="log" style="flex:1;font-family:monospace;font-size:0.75rem;color:#666;max-height:120px;overflow-y:auto;background:#111;border-radius:8px;padding:8px;"></div>
+  <button id="copyLogsBtn" style="align-self:flex-start;white-space:nowrap;" title="Copy logs to clipboard">📋 Copy Logs</button>
+</div>
 
-const roomInput       = document.getElementById("room");
-const cameraSelect    = document.getElementById("cameraSelect");
-const startBtn        = document.getElementById("startBtn");
-const stopBtn         = document.getElementById("stopBtn");
-const statusEl        = document.getElementById("status");
-const localVideo      = document.getElementById("localVideo");
-const remoteVideo     = document.getElementById("remoteVideo");
-const localPH         = document.getElementById("localPlaceholder");
-const remotePH        = document.getElementById("remotePlaceholder");
+<script>
+const serverInput   = document.getElementById("server");
+const roomInput     = document.getElementById("room");
+const connectBtn    = document.getElementById("connectBtn");
+const disconnectBtn = document.getElementById("disconnectBtn");
+const statusEl      = document.getElementById("status");
+const remoteVideo   = document.getElementById("remoteVideo");
+const placeholder   = document.getElementById("placeholder");
+const logEl         = document.getElementById("log");
 
 let ws = null;
-let localStream = null;
 let pc = null;
-let isInitiator = false;
-let peerJoined = false;
-let cameraDevices = []; // Store actual devices
 
-// ---------- Camera enumeration ----------
-async function enumerateCameras() {
-  cameraSelect.innerHTML = "<option value=\"\">— loading —</option>";
-  try {
-    const probe = await navigator.mediaDevices.getUserMedia({ video: true });
-    probe.getTracks().forEach(t => t.stop());
-  } catch (e) {
-    cameraSelect.innerHTML = "<option value=\"\">Camera permission denied</option>";
-    return;
-  }
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  cameraDevices = devices.filter(d => d.kind === "videoinput");
-  cameraSelect.innerHTML = "";
-  if (cameraDevices.length === 0) {
-    cameraSelect.innerHTML = "<option value=\"\">No cameras found</option>";
-    return;
-  }
-  cameraDevices.forEach((c, i) => {
-    const opt = document.createElement("option");
-    opt.value = String(i); // Use index instead of deviceId
-    opt.textContent = c.label || `Camera ${i + 1}`;
-    cameraSelect.appendChild(opt);
-  });
-  cameraSelect.value = "0";
+function logEvent(msg) {
+  const ts = new Date().toLocaleTimeString();
+  logEl.innerHTML += `<div>[${ts}] ${msg}</div>`;
+  logEl.scrollTop = logEl.scrollHeight;
 }
-enumerateCameras();
 
-// ---------- Status helpers ----------
 function setStatus(text, cls) {
   statusEl.textContent = text;
   statusEl.className = "status" + (cls ? " " + cls : "");
 }
 
-// ---------- Signaling WebSocket ----------
-function connectSignaling() {
-  const url = `${SIGNALING_URL_BASE}?room=${encodeURIComponent(roomInput.value)}`;
+async function connect() {
+  const server = serverInput.value.trim();
+  const room = roomInput.value.trim();
+  if (!server || !room) {
+    setStatus("Server and room required", "error");
+    return;
+  }
+
+  const url = `ws://${server}/join?room=${encodeURIComponent(room)}`;
   ws = new WebSocket(url);
 
-  ws.onopen = () => { setStatus("Connected to signaling server", "connected"); };
-  ws.onclose = () => { setStatus("Disconnected", ""); pc && pc.close(); pc = null; };
-  ws.onerror = () => { setStatus("Signaling error", "error"); };
+  ws.onopen = () => {
+    setStatus("Connected to signaling", "connected");
+    logEvent("Connected, waiting for offer from sender");
+    // Create peer connection to receive the offer from the sender
+    createPeerConnection();
+  };
+
+  ws.onclose = () => {
+    setStatus("Disconnected", "");
+    cleanup();
+  };
+
+  ws.onerror = () => {
+    setStatus("Signaling error", "error");
+  };
 
   ws.onmessage = async (evt) => {
     const msg = JSON.parse(evt.data);
-    if (msg.type === "join") {
-      // A peer joined – if we haven't started negotiating, we're the initiator
-      if (!pc) {
-        isInitiator = true;
-        await createPeerConnection();
-        await sendOffer();
-      }
-      return;
-    }
     if (msg.type === "offer") {
-      await createPeerConnection();
+      logEvent("Offer received from sender");
+      
+      // Set the remote description (the offer from the sender)
       await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+      
+      // Create an answer
       const answer = await pc.createAnswer();
+      
+      // Set the local description to the answer
       await pc.setLocalDescription(answer);
-      ws.send(JSON.stringify({ type: "answer", data: answer, room: roomInput.value }));
-    } else if (msg.type === "answer") {
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+      
+      // Send the answer back to the sender
+      ws.send(JSON.stringify({
+        type: 'answer',
+        data: pc.localDescription,
+        room: roomInput.value,
+      }));
+      
+      logEvent("Answer sent to sender");
     } else if (msg.type === "candidate" && msg.data) {
-      await pc.addIceCandidate(new RTCIceCandidate(msg.data));
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(msg.data));
+      } catch (e) {
+        console.warn("Bad ICE candidate:", e);
+      }
     }
   };
+
+  connectBtn.disabled = true;
+  disconnectBtn.disabled = false;
+  serverInput.disabled = true;
+  roomInput.disabled = true;
 }
 
-// ---------- PeerConnection ----------
-const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
-
 async function createPeerConnection() {
-  pc = new RTCPeerConnection(rtcConfig);
-
-  // Add local tracks
-  if (localStream) {
-    localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
-  }
-
-  // Remote stream
-  pc.ontrack = (evt) => {
-    remoteVideo.srcObject = evt.streams[0];
-    remotePH.style.display = "none";
+  const rtcConfig = {
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
   };
 
-  // ICE candidates → signal
+  pc = new RTCPeerConnection(rtcConfig);
+
+  // Add receive transceivers so the offer includes ICE candidates
+  pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+
+  pc.ontrack = (evt) => {
+    logEvent(`ontrack fired! kind=${evt.track.kind}, id=${evt.track.id}, label=${evt.track.label}`);
+    logEvent(`Stream count: ${evt.streams.length}`);
+    evt.streams.forEach((s, i) => {
+      logEvent(`Stream[${i}] id=${s.id}, tracks=${s.getTracks().map(t => `${t.kind}:${t.id}`).join(", ")}`);
+    });
+    
+    remoteVideo.srcObject = evt.streams[0];
+    logEvent(`Set remoteVideo.srcObject, tracks: ${evt.streams[0].getTracks().length}`);
+    
+    // Force a play attempt after setting srcObject
+    const playPromise = remoteVideo.play();
+    if (playPromise !== undefined) {
+      playPromise.then(() => {
+        logEvent("Video playback started successfully");
+      }).catch(error => {
+        logEvent(`Video play failed: ${error.message}`);
+        // Show controls if autoplay is blocked
+        remoteVideo.controls = true;
+      });
+    }
+    
+    // Track state monitoring
+    evt.track.onmute = () => logEvent(`Track ${evt.track.kind} muted`);
+    evt.track.onunmute = () => logEvent(`Track ${evt.track.kind} unmuted`);
+    evt.track.onended = () => logEvent(`Track ${evt.track.kind} ended`);
+    
+    placeholder.style.display = "none";
+    setStatus("Stream received", "connected");
+  };
+
+  // Video element event listeners
+  remoteVideo.addEventListener("loadedmetadata", () => {
+    logEvent(`loadedmetadata: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}, duration=${remoteVideo.duration}`);
+  });
+  
+  remoteVideo.addEventListener("canplay", () => {
+    logEvent(`canplay: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+  });
+  
+  remoteVideo.addEventListener("play", () => {
+    logEvent(`play started: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+  });
+  
+  remoteVideo.addEventListener("error", (e) => {
+    logEvent(`video ERROR: ${e.type}, error code=${remoteVideo.error?.code}, message=${remoteVideo.error?.message}`);
+  });
+  
+  remoteVideo.addEventListener("waiting", () => {
+    logEvent("waiting for video data...");
+  });
+  
+  remoteVideo.addEventListener("stalled", () => {
+    logEvent("video stalled - no data arriving");
+  });
+
   pc.onicecandidate = (evt) => {
-    if (evt.candidate && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "candidate", data: evt.candidate.toJSON(), room: roomInput.value }));
+    if (evt.candidate) {
+      logEvent(`Sending ICE: ${evt.candidate.candidate.substring(0, 60)}`);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "candidate",
+          data: evt.candidate.toJSON(),
+          room: roomInput.value,
+        }));
+      }gi
     }
   };
 
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected") setStatus("Connected to peer", "connected");
+    logEvent(`Connection state: ${pc.connectionState}`);
+    if (pc.connectionState === "connected") setStatus("Connected to Pi", "connected");
     else if (pc.connectionState === "disconnected" || pc.connectionState === "failed")
       setStatus("Peer disconnected", "error");
   };
 }
 
-async function sendOffer() {
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  ws.send(JSON.stringify({ type: "offer", data: offer, room: roomInput.value }));
-}
-
-// ---------- Start / Stop ----------
-startBtn.onclick = async () => {
-  const cameraIndex = parseInt(cameraSelect.value, 10);
-  if (isNaN(cameraIndex) || cameraIndex >= cameraDevices.length) {
-    setStatus("Select a camera first", "error");
-    return;
-  }
-
-  try {
-    const device = cameraDevices[cameraIndex];
-    const constraints = { video: true, audio: true };
-    if (device.deviceId) {
-      constraints.video = { deviceId: { exact: device.deviceId } };
-    }
-    localStream = await navigator.mediaDevices.getUserMedia(constraints);
-    localVideo.srcObject = localStream;
-    localPH.style.display = "none";
-  } catch (e) {
-    setStatus("Camera error: " + e.message, "error");
-    return;
-  }
-
-  startBtn.disabled = true;
-  stopBtn.disabled = false;
-  cameraSelect.disabled = true;
-
-  connectSignaling();
-};
-
-stopBtn.onclick = () => {
-  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+function cleanup() {
   if (pc) { pc.close(); pc = null; }
   if (ws) { ws.close(); ws = null; }
-  localVideo.srcObject = null;
   remoteVideo.srcObject = null;
-  localPH.style.display = "";
-  remotePH.style.display = "";
-  startBtn.disabled = false;
-  stopBtn.disabled = true;
-  cameraSelect.disabled = false;
-  isInitiator = false;
-  peerJoined = false;
-  setStatus("Stopped", "");
-};
+  placeholder.style.display = "";
+  logEl.innerHTML = "";
+  connectBtn.disabled = false;
+  disconnectBtn.disabled = true;
+  serverInput.disabled = false;
+  roomInput.disabled = false;
+}
+
+connectBtn.addEventListener("click", connect);
+disconnectBtn.addEventListener("click", disconnect);
+
+document.getElementById("copyLogsBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText(logEl.innerText)
+    .then(() => {
+      // Visual feedback that logs were copied
+      const originalText = logEl.parentElement.querySelector('#copyLogsBtn').textContent;
+      logEl.parentElement.querySelector('#copyLogsBtn').textContent = 'Copied!';
+      setTimeout(() => {
+        logEl.parentElement.querySelector('#copyLogsBtn').textContent = originalText;
+      }, 2000);
+    })
+    .catch(err => {
+      console.error('Failed to copy logs: ', err);
+      alert('Failed to copy logs: ' + err);
+    });
+});
 </script>
 </body>
 </html>
