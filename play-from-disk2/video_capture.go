@@ -112,6 +112,10 @@ func (vc *VideoCapture) CaptureFrame() ([]byte, error) {
 		return nil, nil
 	}
 
+	// Log frame size and first 5 bytes in hex for debugging
+	log.Printf("Captured frame: %d bytes, First 5 bytes (hex): %x, Format: 0x%08x", 
+		len(frame), frame[:min(len(frame), 5)], vc.format)
+
 	// Return a copy of the frame data
 	result := make([]byte, len(frame))
 	copy(result, frame)

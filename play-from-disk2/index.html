@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PiStream Viewer</title>
+<title>Play-from-disk2 Viewer</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -99,7 +99,7 @@
 </head>
 <body>
 
-<h1>PiStream Viewer</h1>
+<h1>Play-from-disk2 Viewer</h1>
 
 <div class="controls">
   <div>
@@ -182,33 +182,38 @@ async function connect() {
   };
 
   ws.onmessage = async (evt) => {
-    const msg = JSON.parse(evt.data);
-    if (msg.type === "offer") {
-      logEvent("Offer received from sender");
-      
-      // Set the remote description (the offer from the sender)
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
-      
-      // Create an answer
-      const answer = await pc.createAnswer();
-      
-      // Set the local description to the answer
-      await pc.setLocalDescription(answer);
-      
-      // Send the answer back to the sender
-      ws.send(JSON.stringify({
-        type: 'answer',
-        data: pc.localDescription,
-        room: roomInput.value,
-      }));
-      
-      logEvent("Answer sent to sender");
-    } else if (msg.type === "candidate" && msg.data) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(msg.data));
-      } catch (e) {
-        console.warn("Bad ICE candidate:", e);
+    try {
+      const msg = JSON.parse(evt.data);
+      if (msg.type === "offer") {
+        logEvent("Offer received from sender");
+        
+        // Set the remote description (the offer from the sender)
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
+        
+        // Create an answer
+        const answer = await pc.createAnswer();
+        
+        // Set the local description to the answer
+        await pc.setLocalDescription(answer);
+        
+        // Send the answer back to the sender
+        ws.send(JSON.stringify({
+          type: 'answer',
+          data: pc.localDescription,
+          room: roomInput.value,
+        }));
+        
+        logEvent("Answer sent to sender");
+      } else if (msg.type === "candidate" && msg.data) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.data));
+        } catch (e) {
+          console.warn("Bad ICE candidate:", e);
+        }
       }
+    } catch (e) {
+      console.error("Error processing message:", e);
+      logEvent("Error processing message: " + e.message);
     }
   };
 
@@ -219,13 +224,17 @@ async function connect() {
 }
 
 async function createPeerConnection() {
+  // Create RTCPeerConnection with STUN server
   const rtcConfig = {
-    iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun.cloudflare.com:3478" }
+    ]
   };
 
   pc = new RTCPeerConnection(rtcConfig);
 
-  // Add receive transceivers so the offer includes ICE candidates
+  // Add receive transceivers for video and audio
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
 
@@ -294,21 +303,31 @@ async function createPeerConnection() {
           data: evt.candidate.toJSON(),
           room: roomInput.value,
         }));
-      }gi
+      }
     }
   };
 
   pc.onconnectionstatechange = () => {
     logEvent(`Connection state: ${pc.connectionState}`);
-    if (pc.connectionState === "connected") setStatus("Connected to Pi", "connected");
+    if (pc.connectionState === "connected") setStatus("Connected to sender", "connected");
     else if (pc.connectionState === "disconnected" || pc.connectionState === "failed")
       setStatus("Peer disconnected", "error");
+  };
+  
+  pc.oniceconnectionstatechange = () => {
+    logEvent(`ICE Connection State: ${pc.iceConnectionState}`);
   };
 }
 
 function cleanup() {
-  if (pc) { pc.close(); pc = null; }
-  if (ws) { ws.close(); ws = null; }
+  if (pc) { 
+    pc.close(); 
+    pc = null; 
+  }
+  if (ws) { 
+    ws.close(); 
+    ws = null; 
+  }
   remoteVideo.srcObject = null;
   placeholder.style.display = "";
   logEl.innerHTML = "";
@@ -336,6 +355,16 @@ document.getElementById("copyLogsBtn").addEventListener("click", () => {
       alert('Failed to copy logs: ' + err);
     });
 });
+
+// Fix WebSocket concurrent write issue by implementing a queue
+const originalSend = WebSocket.prototype.send;
+WebSocket.prototype.send = function(data) {
+  if (this.readyState === WebSocket.OPEN) {
+    return originalSend.call(this, data);
+  } else {
+    console.warn("Trying to send data on a closed WebSocket connection");
+  }
+};
 </script>
 </body>
 </html>

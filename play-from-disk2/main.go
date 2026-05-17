@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,14 @@ import (
 const (
 	retryDelay = 5 * time.Second
 )
+
+// min returns the smaller of two integers
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
 
 // SignalMessage represents the signaling message format
 type SignalMessage struct {
@@ -31,6 +40,7 @@ type SignalingClient struct {
 	room   string
 	answer chan *webrtc.SessionDescription
 	closed int32 // atomic flag to track if connection is closed
+	mutex  sync.Mutex // Mutex to protect WebSocket writes
 }
 
 // NewSignalingClient creates a new signaling client
@@ -62,6 +72,10 @@ func (s *SignalingClient) SendOffer(desc *webrtc.SessionDescription) error {
 		Data: desc,
 		Room: s.room,
 	}
+	
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	
 	err := s.conn.WriteJSON(msg)
 	if err != nil {
 		log.Printf("Error sending offer: %v", err)
@@ -72,9 +86,9 @@ func (s *SignalingClient) SendOffer(desc *webrtc.SessionDescription) error {
 // Listen waits for messages from the signaling server
 func (s *SignalingClient) Listen() {
 	defer atomic.StoreInt32(&s.closed, 1)
-	
+
 	log.Println("Started listening for messages from signaling server")
-	
+
 	for {
 		var msg SignalMessage
 		err := s.conn.ReadJSON(&msg)
@@ -85,41 +99,50 @@ func (s *SignalingClient) Listen() {
 		}
 
 		log.Printf("Received message from signaling server: Type=%s, Room=%s", msg.Type, msg.Room)
-		
+
 		switch msg.Type {
 		case "answer":
-			log.Println("Processing answer message")
-			// The answer comes as a full SessionDescription object
-			descData, ok := msg.Data.(map[string]interface{})
-			if !ok {
-				log.Printf("Invalid answer format: %v", msg.Data)
-				continue
-			}
-			
-			// Convert the data to a SessionDescription
-			typeDesc, ok := descData["type"].(string)
-			if !ok {
-				log.Printf("Invalid answer type: %v", descData["type"])
-				continue
-			}
-			
-			sdpDesc, ok := descData["sdp"].(string)
-			if !ok {
-				log.Printf("Invalid answer SDP: %v", descData["sdp"])
-				continue
-			}
-			
-			sd := &webrtc.SessionDescription{
-				Type: webrtc.NewSDPType(typeDesc),
-				SDP:  sdpDesc,
-			}
-			
-			log.Printf("Parsed answer - Type: %s, SDP Length: %d", sd.Type, len(sd.SDP))
-			s.answer <- sd
+			s.handleAnswer(msg)
 		case "candidate":
-			log.Printf("Received ICE candidate: %v", msg.Data)
+			s.handleCandidate(msg)
+		default:
+			log.Printf("Unknown message type received: %s", msg.Type)
 		}
 	}
+}
+
+// handleAnswer processes the answer message
+func (s *SignalingClient) handleAnswer(msg SignalMessage) {
+	descData, ok := msg.Data.(map[string]interface{})
+	if !ok {
+		log.Printf("Invalid answer format: %v", msg.Data)
+		return
+	}
+
+	typeDesc, ok := descData["type"].(string)
+	if !ok {
+		log.Printf("Invalid answer type: %v", descData["type"])
+		return
+	}
+
+	sdpDesc, ok := descData["sdp"].(string)
+	if !ok {
+		log.Printf("Invalid answer SDP: %v", descData["sdp"])
+		return
+	}
+
+	sd := &webrtc.SessionDescription{
+		Type: webrtc.NewSDPType(typeDesc),
+		SDP:  sdpDesc,
+	}
+
+	log.Printf("Parsed answer - Type: %s, SDP Length: %d", sd.Type, len(sd.SDP))
+	s.answer <- sd
+}
+
+// handleCandidate processes the ICE candidate message
+func (s *SignalingClient) handleCandidate(msg SignalMessage) {
+	log.Printf("Received ICE candidate: %v", msg.Data)
 }
 
 // WaitForAnswer waits for the answer from the signaling server
@@ -152,6 +175,10 @@ func (s *SignalingClient) SendAnswer(desc *webrtc.SessionDescription) error {
 		Data: desc,
 		Room: s.room,
 	}
+	
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	
 	err := s.conn.WriteJSON(msg)
 	if err != nil {
 		log.Printf("Error sending answer: %v", err)
@@ -186,7 +213,7 @@ func main() {
 		log.Printf("Warning: could not register default codecs: %v", err)
 	}
 	
-	// Then register VP8 with specific parameters
+	// Register H264 codec with appropriate parameters
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
 		{Type: "ccm", Parameter: "fir"},
@@ -194,6 +221,21 @@ func main() {
 		{Type: "nack", Parameter: "pli"},
 	}
 	
+	// Register H264 with a different payload type to avoid conflicts
+	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:     webrtc.MimeTypeH264,
+			ClockRate:    90000,
+			Channels:     0,
+			SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+			RTCPFeedback: videoRTCPFeedback,
+		},
+		PayloadType: 95, // Changed from 125 to 95 to avoid conflicts
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		log.Printf("Error registering H264 codec: %v", err)
+	}
+
+	// Register VP8 as backup with dynamic payload type
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
 			MimeType:     webrtc.MimeTypeVP8,
@@ -276,7 +318,7 @@ func main() {
 
 		// Create track for video
 		videoTrack, err := webrtc.NewTrackLocalStaticSample(
-			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264}, // Changed from VP8 to H264
 			"video", "pion2")
 		if err != nil {
 			log.Printf("Failed to create video track: %v", err)
@@ -330,7 +372,12 @@ func main() {
 					Data: candidate.ToJSON(),
 					Room: signaler.room, // Use the actual room instead of hardcoded "default"
 				}
-				if err := signaler.conn.WriteJSON(msg); err != nil {
+				
+				signaler.mutex.Lock()
+				err := signaler.conn.WriteJSON(msg)
+				signaler.mutex.Unlock()
+				
+				if err != nil {
 					log.Printf("Failed to send ICE candidate: %v", err)
 				}
 			}
@@ -419,11 +466,23 @@ func main() {
 				}
 
 				if frame != nil {
+					frameCount++
+					
 					// Send the video frame
-					if err = videoTrack.WriteSample(media.Sample{
+					sample := media.Sample{
 						Data:     frame,
 						Duration: time.Second / time.Duration(*fps),
-					}); err != nil {
+					}
+					
+					// Log first 5 bytes of frame in hex format for debugging every 30 frames
+					if frameCount%30 == 0 {
+						hexBytes := make([]byte, 5)
+						copy(hexBytes, sample.Data[:min(len(sample.Data), 5)])
+						log.Printf("Frame #%d - Size: %d bytes, First 5 bytes (hex): %x", 
+							frameCount, len(sample.Data), hexBytes)
+					}
+					
+					if err = videoTrack.WriteSample(sample); err != nil {
 						// If writing fails because connection closed, exit routine
 						connectionState := peerConnection.ConnectionState()
 						if connectionState == webrtc.PeerConnectionStateClosed {
@@ -433,8 +492,7 @@ func main() {
 						log.Printf("Error writing video sample: %v", err)
 						continue
 					}
-					
-					frameCount++
+
 					if frameCount%30 == 0 { // Log every 30 frames
 						log.Printf("Sent %d video frames", frameCount)
 					}
