@@ -3,8 +3,9 @@ module play-from-disk2
 go 1.26.1
 
 require (
+	github.com/blackjack/webcam v0.6.1 // Added for webcam support
 	github.com/gorilla/websocket v1.5.3
-	github.com/pion/rtp v1.10.1
+	github.com/pion/rtp v1.10.1 // indirect
 	github.com/pion/webrtc/v3 v3.3.6
 )
 
