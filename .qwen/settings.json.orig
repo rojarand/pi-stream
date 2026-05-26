@@ -1,7 +1,17 @@
 {
   "permissions": {
     "allow": [
-      "Bash(file *)"
+      "Bash(file *)",
+      "Bash(ffprobe *)",
+      "Bash(ffmpeg *)",
+      "Read(//tmp/**)",
+      "Bash(do *)",
+      "Bash(done)",
+      "Bash(go *)",
+      "Bash(mkdir *)",
+      "Bash(make *)",
+      "Bash(brew *)"
     ]
-  }
+  },
+  "$version": 3
 }

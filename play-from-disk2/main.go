@@ -208,11 +208,6 @@ func main() {
 	// Since we're using specific codecs, we need to create a media engine with the right codecs
 	mediaEngine := webrtc.MediaEngine{}
 
-	// First, register the default codecs
-	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
-		log.Printf("Warning: could not register default codecs: %v", err)
-	}
-	
 	// Register H264 codec with appropriate parameters
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -221,7 +216,7 @@ func main() {
 		{Type: "nack", Parameter: "pli"},
 	}
 	
-	// Register H264 with a different payload type to avoid conflicts
+	// Register H264 codec with a more widely supported profile
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
 			MimeType:     webrtc.MimeTypeH264,
@@ -230,23 +225,9 @@ func main() {
 			SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
 			RTCPFeedback: videoRTCPFeedback,
 		},
-		PayloadType: 95, // Changed from 125 to 95 to avoid conflicts
+		PayloadType: 96, // Use dynamic payload type to avoid conflicts
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		log.Printf("Error registering H264 codec: %v", err)
-	}
-
-	// Register VP8 as backup with dynamic payload type
-	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
-		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:     webrtc.MimeTypeVP8,
-			ClockRate:    90000,
-			Channels:     0,
-			SDPFmtpLine:  "",
-			RTCPFeedback: videoRTCPFeedback,
-		},
-		PayloadType: 96, // Dynamic payload type
-	}, webrtc.RTPCodecTypeVideo); err != nil {
-		log.Printf("Error registering VP8 codec: %v", err)
 	}
 
 	// Register Opus codec
@@ -447,6 +428,13 @@ func main() {
 			}()
 			
 			frameCount := 0
+			idrFrameFound := false  // Track if we've seen an IDR frame
+			firstFrameTime := time.Now()
+			
+			// Buffer frames until we get the first IDR frame
+			var bufferedFrames [][]byte
+			bufferingForIDR := true
+			
 			for {
 				// Check if the peer connection is still active
 				connectionState := peerConnection.ConnectionState()
@@ -468,33 +456,81 @@ func main() {
 				if frame != nil {
 					frameCount++
 					
-					// Send the video frame
-					sample := media.Sample{
-						Data:     frame,
-						Duration: time.Second / time.Duration(*fps),
-					}
-					
-					// Log first 5 bytes of frame in hex format for debugging every 30 frames
-					if frameCount%30 == 0 {
-						hexBytes := make([]byte, 5)
-						copy(hexBytes, sample.Data[:min(len(sample.Data), 5)])
-						log.Printf("Frame #%d - Size: %d bytes, First 5 bytes (hex): %x", 
-							frameCount, len(sample.Data), hexBytes)
-					}
-					
-					if err = videoTrack.WriteSample(sample); err != nil {
-						// If writing fails because connection closed, exit routine
-						connectionState := peerConnection.ConnectionState()
-						if connectionState == webrtc.PeerConnectionStateClosed {
-							log.Printf("Peer connection closed (%s), stopping video routine", connectionState.String())
-							return
+					// Check for H.264 NAL unit start code (0x00000001)
+					if len(frame) >= 5 && 
+					   frame[0] == 0x00 && frame[1] == 0x00 && frame[2] == 0x00 && frame[3] == 0x01 {
+						nalType := frame[4] & 0x1F
+						if nalType == 5 { // IDR (Instantaneous Decoder Refresh) frame
+							log.Printf("✅ Found IDR (keyframe) at frame %d, elapsed time: %v", 
+								frameCount, time.Since(firstFrameTime))
+							idrFrameFound = true
+							
+							// Now that we have an IDR frame, send all buffered frames
+							if bufferingForIDR {
+								bufferingForIDR = false
+								log.Printf("Sending %d buffered frames followed by the first IDR frame", len(bufferedFrames))
+								
+								// Send all buffered frames
+								for i, bufferedFrame := range bufferedFrames {
+									sample := media.Sample{
+										Data:     bufferedFrame,
+										Duration: time.Second / time.Duration(*fps),
+									}
+									
+									if err = videoTrack.WriteSample(sample); err != nil {
+										log.Printf("Error writing buffered frame %d: %v", i, err)
+										continue
+									}
+								}
+								bufferedFrames = nil // Clear the buffer
+							}
 						}
-						log.Printf("Error writing video sample: %v", err)
-						continue
+					}
+					
+					// Warn if we haven't seen an IDR frame after a reasonable time
+					if !idrFrameFound && frameCount > *fps*5 { // 5 seconds at current FPS
+						log.Printf("⚠️  Warning: No IDR frame found after %d frames (~%ds). Browser may not decode video.", 
+							frameCount, frameCount / *fps)
+					}
+					
+					if bufferingForIDR {
+						// Still buffering until we get the first IDR frame
+						bufferedFrames = append(bufferedFrames, frame)
+						
+						// Limit buffer size to prevent memory issues
+						if len(bufferedFrames) > *fps*10 { // Keep max 10 seconds of frames
+							log.Printf("Buffer limit reached, dropping oldest frames to maintain first IDR frame")
+							// Keep only the most recent frames, preserving the first IDR frame if we found one
+							bufferedFrames = bufferedFrames[len(bufferedFrames)-*fps*5:]
+						}
+					} else {
+						// We have the IDR frame, so send the current frame directly
+						sample := media.Sample{
+							Data:     frame,
+							Duration: time.Second / time.Duration(*fps),
+						}
+						
+						if err = videoTrack.WriteSample(sample); err != nil {
+							// If writing fails because connection closed, exit routine
+							connectionState := peerConnection.ConnectionState()
+							if connectionState == webrtc.PeerConnectionStateClosed {
+								log.Printf("Peer connection closed (%s), stopping video routine", connectionState.String())
+								return
+							}
+							log.Printf("Error writing video sample: %v", err)
+							continue
+						}
 					}
 
-					if frameCount%30 == 0 { // Log every 30 frames
-						log.Printf("Sent %d video frames", frameCount)
+					// Log progress periodically
+					if frameCount%(*fps*2) == 0 { // Every 2 seconds
+						log.Printf("Sent %d video frames%s", frameCount, 
+							func() string {
+								if !idrFrameFound {
+									return " (waiting for IDR frame)"
+								}
+								return ""
+							}())
 					}
 				}
 
@@ -533,4 +569,3 @@ func main() {
 		time.Sleep(1 * time.Second)
 	}
 }
-

@@ -249,24 +249,32 @@ async function createPeerConnection() {
     logEvent(`Set remoteVideo.srcObject, tracks: ${evt.streams[0].getTracks().length}`);
     
     // Force a play attempt after setting srcObject
+    // This is crucial for autoplay policy compliance
     const playPromise = remoteVideo.play();
     if (playPromise !== undefined) {
       playPromise.then(() => {
         logEvent("Video playback started successfully");
+        placeholder.style.display = "none";
+        setStatus("Stream received", "connected");
       }).catch(error => {
         logEvent(`Video play failed: ${error.message}`);
         // Show controls if autoplay is blocked
         remoteVideo.controls = true;
+        // Try to play again when user clicks on video
+        remoteVideo.onclick = () => {
+          remoteVideo.play().catch(e => logEvent(`Retry play failed: ${e.message}`));
+        };
       });
+    } else {
+      // For older browsers
+      placeholder.style.display = "none";
+      setStatus("Stream received", "connected");
     }
     
     // Track state monitoring
     evt.track.onmute = () => logEvent(`Track ${evt.track.kind} muted`);
     evt.track.onunmute = () => logEvent(`Track ${evt.track.kind} unmuted`);
     evt.track.onended = () => logEvent(`Track ${evt.track.kind} ended`);
-    
-    placeholder.style.display = "none";
-    setStatus("Stream received", "connected");
   };
 
   // Video element event listeners
@@ -280,6 +288,12 @@ async function createPeerConnection() {
   
   remoteVideo.addEventListener("play", () => {
     logEvent(`play started: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+  });
+  
+  remoteVideo.addEventListener("playing", () => {
+    logEvent(`playing: video=${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`);
+    placeholder.style.display = "none";
+    setStatus("Stream playing", "connected");
   });
   
   remoteVideo.addEventListener("error", (e) => {
