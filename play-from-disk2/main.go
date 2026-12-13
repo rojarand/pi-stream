@@ -435,6 +435,13 @@ func main() {
 			var bufferedFrames [][]byte
 			bufferingForIDR := true
 			
+			// Calculate the frame interval based on FPS
+			frameInterval := time.Second / time.Duration(*fps)
+			lastFrameTime := time.Now()
+			
+			// Add a timeout for IDR frame - if we don't get one within 3 seconds, start sending frames anyway
+			idrTimeout := time.NewTimer(3 * time.Second)
+			
 			for {
 				// Check if the peer connection is still active
 				connectionState := peerConnection.ConnectionState()
@@ -449,7 +456,7 @@ func main() {
 				frame, err := videoCapture.CaptureFrame()
 				if err != nil {
 					log.Printf("Error capturing frame: %v", err)
-					time.Sleep(time.Second / time.Duration(*fps))
+					time.Sleep(frameInterval)
 					continue
 				}
 
@@ -460,6 +467,23 @@ func main() {
 					if len(frame) >= 5 && 
 					   frame[0] == 0x00 && frame[1] == 0x00 && frame[2] == 0x00 && frame[3] == 0x01 {
 						nalType := frame[4] & 0x1F
+						nalTypeName := ""
+						switch nalType {
+						case 1:
+							nalTypeName = "P-frame"
+						case 3:
+							nalTypeName = "SPS-subset"
+						case 5:
+							nalTypeName = "IDR-frame"
+						case 7:
+							nalTypeName = "SPS"
+						case 8:
+							nalTypeName = "PPS"
+						default:
+							nalTypeName = fmt.Sprintf("Other (type %d)", nalType)
+						}
+						log.Printf("NAL Unit detected: type=%d (%s), size=%d bytes", nalType, nalTypeName, len(frame))
+						
 						if nalType == 5 { // IDR (Instantaneous Decoder Refresh) frame
 							log.Printf("✅ Found IDR (keyframe) at frame %d, elapsed time: %v", 
 								frameCount, time.Since(firstFrameTime))
@@ -470,11 +494,59 @@ func main() {
 								bufferingForIDR = false
 								log.Printf("Sending %d buffered frames followed by the first IDR frame", len(bufferedFrames))
 								
-								// Send all buffered frames
+								// Send all buffered frames with proper timing
 								for i, bufferedFrame := range bufferedFrames {
 									sample := media.Sample{
 										Data:     bufferedFrame,
-										Duration: time.Second / time.Duration(*fps),
+										Duration: frameInterval, // Use calculated frame interval
+									}
+									
+									if err = videoTrack.WriteSample(sample); err != nil {
+										log.Printf("Error writing buffered frame %d: %v", i, err)
+										continue
+									}
+									// Brief pause between sending buffered frames to maintain timing
+									time.Sleep(frameInterval / 10)
+								}
+								bufferedFrames = nil // Clear the buffer
+								
+								// Now send the IDR frame itself
+								sample := media.Sample{
+									Data:     frame,
+									Duration: frameInterval, // Use calculated frame interval
+								}
+								
+								if err = videoTrack.WriteSample(sample); err != nil {
+									log.Printf("Error writing IDR frame: %v", err)
+								}
+							}
+						}
+					} else {
+						log.Printf("Frame captured without H.264 start code, size: %d bytes, first 10 bytes: %x", len(frame), frame[:min(10, len(frame))])
+					}
+					
+					// Warn if we haven't seen an IDR frame after a reasonable time
+					if !idrFrameFound && frameCount > *fps*5 { // 5 seconds at current FPS
+						log.Printf("⚠️  Warning: No IDR frame found after %d frames (~%ds). Browser may not decode video.", 
+							frameCount, frameCount / *fps)
+					}
+					
+					// Check if we should stop buffering due to timeout
+					if bufferingForIDR {
+						select {
+						case <-idrTimeout.C:
+							log.Printf("IDR frame timeout reached (3 seconds). Starting to send frames to prevent indefinite blocking.")
+							log.Printf("This may cause initial frames to not display properly until an IDR frame arrives.")
+							bufferingForIDR = false
+							idrFrameFound = true // Mark as found to avoid repeated warnings
+							
+							// Send any buffered frames we have
+							if len(bufferedFrames) > 0 {
+								log.Printf("Sending %d buffered frames as fallback", len(bufferedFrames))
+								for i, bufferedFrame := range bufferedFrames {
+									sample := media.Sample{
+										Data:     bufferedFrame,
+										Duration: frameInterval, // Use calculated frame interval
 									}
 									
 									if err = videoTrack.WriteSample(sample); err != nil {
@@ -484,13 +556,9 @@ func main() {
 								}
 								bufferedFrames = nil // Clear the buffer
 							}
+						default:
+							// Continue with normal buffering
 						}
-					}
-					
-					// Warn if we haven't seen an IDR frame after a reasonable time
-					if !idrFrameFound && frameCount > *fps*5 { // 5 seconds at current FPS
-						log.Printf("⚠️  Warning: No IDR frame found after %d frames (~%ds). Browser may not decode video.", 
-							frameCount, frameCount / *fps)
 					}
 					
 					if bufferingForIDR {
@@ -507,7 +575,7 @@ func main() {
 						// We have the IDR frame, so send the current frame directly
 						sample := media.Sample{
 							Data:     frame,
-							Duration: time.Second / time.Duration(*fps),
+							Duration: frameInterval, // Use calculated frame interval
 						}
 						
 						if err = videoTrack.WriteSample(sample); err != nil {
@@ -532,10 +600,19 @@ func main() {
 								return ""
 							}())
 					}
+				} else {
+					log.Printf("Captured empty frame, frame count: %d", frameCount)
 				}
 
-				// Small sleep to control frame rate
-				time.Sleep(time.Second / time.Duration(*fps))
+				// Sleep for the remaining time to maintain frame rate
+				sleepTime := frameInterval - time.Since(lastFrameTime)
+				if sleepTime > 0 {
+					time.Sleep(sleepTime)
+				} else {
+					// If we're behind schedule, warn about it but continue
+					log.Printf("Warning: Frame processing took longer than frame interval (%v)", -sleepTime)
+				}
+				lastFrameTime = time.Now()
 			}
 		}()
 

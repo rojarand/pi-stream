@@ -356,6 +356,10 @@ function cleanup() {
   roomInput.disabled = false;
 }
 
+function disconnect() {
+  cleanup();
+}
+
 connectBtn.addEventListener("click", connect);
 disconnectBtn.addEventListener("click", disconnect);
 
@@ -387,14 +391,6 @@ WebSocket.prototype.send = function(data) {
 
 // Add H.264 capability check
 if ('mediaCapabilities' in navigator) {
-  const videoConfig = {
-    contentType: 'video/mp4; codecs="hvc1.1.6.L120.90"',
-  };
-  
-  navigator.mediaCapabilities.encodingInfo(videoConfig).then(result => {
-    logEvent(`Browser H.264 encoding support: ${result.supported ? 'Yes' : 'No'}`);
-  });
-  
   const decodingConfig = {
     type: 'media-source',
     video: {
@@ -408,9 +404,11 @@ if ('mediaCapabilities' in navigator) {
   
   navigator.mediaCapabilities.decodingInfo(decodingConfig).then(result => {
     logEvent(`Browser H.264 decoding support: ${result.supported ? 'Yes' : 'No'}`);
+  }).catch(error => {
+    logEvent(`Media capabilities check failed: ${error.message}`);
   });
 } else {
-  logEvent('Browser does not support Media Capabilities API');
+    logEvent('Browser does not support Media Capabilities API');
 }
 </script>
 </body>
