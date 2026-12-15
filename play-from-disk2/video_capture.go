@@ -1,225 +1,298 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
-	"syscall"
-	"unsafe"
+	"sync"
+	"time"
 
 	"github.com/blackjack/webcam"
-	"golang.org/x/sys/unix"
 )
 
-// VideoCapture represents a video capture device using the webcam library (direct V4L2 access)
+// V4L2 pixel formats (fourcc, little endian).
+const (
+	pixFmtH264 = 0x34363248 // "H264"
+)
+
+// V4L2 control IDs used to configure the hardware H.264 encoder. The IDs are
+// the standard V4L2 codec class controls exposed by the Raspberry Pi
+// bcm2835-v4l2 (mmal) camera driver; see `v4l2-ctl -d /dev/video0 -l`.
+const (
+	ctrlVideoBitrate         = 0x009909cf // V4L2_CID_MPEG_VIDEO_BITRATE
+	ctrlRepeatSequenceHeader = 0x009909e2 // V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER
+	ctrlForceKeyFrame        = 0x009909e5 // V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME
+	ctrlH264IFramePeriod     = 0x00990a66 // V4L2_CID_MPEG_VIDEO_H264_I_PERIOD
+	ctrlH264Level            = 0x00990a67 // V4L2_CID_MPEG_VIDEO_H264_LEVEL
+	ctrlH264Profile          = 0x00990a6b // V4L2_CID_MPEG_VIDEO_H264_PROFILE
+)
+
+// Menu values for the profile/level controls. Constrained Baseline at level
+// 3.1 matches the profile-level-id 42e01f we advertise in SDP and is
+// decodable by every browser, including iOS Safari.
+const (
+	h264ProfileConstrainedBaseline = 1 // V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE
+	h264Level31                    = 9 // V4L2_MPEG_VIDEO_H264_LEVEL_3_1
+	minKeyFrameRequestGap          = 500 * time.Millisecond
+	frameWaitTimeoutSec            = 5
+	// The reader goroutine only copies buffers, so a few are enough. The
+	// library default (256) would hide many seconds of latency.
+	v4l2BufferCount = 8
+)
+
+// H.264 NAL unit types we care about.
+const (
+	nalSlice = 1
+	nalIDR   = 5
+	nalSPS   = 7
+	nalPPS   = 8
+)
+
+// Frame is one encoded H.264 access unit (Annex-B byte stream).
+type Frame struct {
+	Data       []byte
+	IsKeyFrame bool // contains an IDR slice
+	HasParams  bool // contains SPS and PPS
+	Captured   time.Time
+}
+
+// CaptureConfig describes the camera and encoder settings.
+type CaptureConfig struct {
+	Device      string
+	Width       int
+	Height      int
+	FPS         int
+	Bitrate     int // bits per second
+	KeyInterval int // frames between IDR frames
+	CropRight   int // pixels to crop from the right edge via the SPS
+}
+
+// VideoCapture reads hardware-encoded H.264 from a V4L2 device.
 type VideoCapture struct {
-	cam    *webcam.Webcam
-	width  int
-	height int
-	fps    int
-	format uint32
-	devicePath string // Store device path for direct control
+	cam *webcam.Webcam
+	cfg CaptureConfig
+
+	keyMu          sync.Mutex
+	lastKeyRequest time.Time
+
+	// SPS/PPS seen last on the stream. Used to make sure every keyframe we
+	// hand out is self-contained, even if the encoder only emitted the
+	// parameter sets once.
+	sps, pps []byte
+	// Parameter-set/SEI-only buffers are held back and merged into the next
+	// picture so that each Frame maps to exactly one RTP timestamp.
+	pending []byte
 }
 
-// Constants for pixel formats (from V4L2)
-const (
-	CAMERA_FMT_H264  = 0x34363248 // "H264" in little endian
-	CAMERA_FMT_YUYV  = 0x56595559 // "YUYV" in little endian
-	CAMERA_FMT_MJPEG = 0x47504a4d // "MJPG" in little endian
-)
-
-// V4L2 Control IDs
-const (
-	V4L2_CID_MPEG_VIDEO_GOP_SIZE         = 0x990904 // GOP size (keyframe interval)
-	V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER = 0x99090f // Repeat sequence headers
-	V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME   = 0x99091c // Force keyframe
-)
-
-// Structure for V4L2 control
-type v4l2_control struct {
-	id    uint32
-	value int32
+// NewVideoCapture opens the device, configures the H.264 encoder and starts
+// streaming.
+func NewVideoCapture(cfg CaptureConfig) (*VideoCapture, error) {
+	cam, err := webcam.Open(cfg.Device)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", cfg.Device, err)
+	}
+	vc := &VideoCapture{cam: cam, cfg: cfg}
+	if err := vc.configure(); err != nil {
+		cam.Close()
+		return nil, err
+	}
+	return vc, nil
 }
 
-// NewVideoCapture creates a new VideoCapture instance using the webcam library
-func NewVideoCapture(devicePath string, width, height, fps int) (*VideoCapture, error) {
-	cam, err := webcam.Open(devicePath)
+func (vc *VideoCapture) configure() error {
+	cam := vc.cam
+	if _, ok := cam.GetSupportedFormats()[webcam.PixelFormat(pixFmtH264)]; !ok {
+		return errors.New("device does not support H264 output (a camera with a hardware H.264 encoder is required)")
+	}
+
+	f, w, h, err := cam.SetImageFormat(webcam.PixelFormat(pixFmtH264), uint32(vc.cfg.Width), uint32(vc.cfg.Height))
 	if err != nil {
-		return nil, fmt.Errorf("failed to open camera: %w", err)
+		return fmt.Errorf("set image format: %w", err)
+	}
+	if uint32(f) != pixFmtH264 {
+		return fmt.Errorf("driver selected format 0x%08x instead of H264", uint32(f))
+	}
+	vc.cfg.Width, vc.cfg.Height = int(w), int(h)
+
+	if err := cam.SetFramerate(float32(vc.cfg.FPS)); err != nil {
+		return fmt.Errorf("set framerate: %w", err)
 	}
 
-	// Enumerate supported formats and frame sizes
-	supportedFormats := cam.GetSupportedFormats()
-	foundFormat := false
-	var chosenFormat webcam.PixelFormat
-
-	for format := range supportedFormats {
-		// Prioritize H264 format if available
-		if uint32(format) == CAMERA_FMT_H264 {
-			chosenFormat = format
-			foundFormat = true
-			log.Printf("Selected H264 format")
-			break
-		}
-		// Fallback to YUYV or MJPEG if H264 isn't available
-		if !foundFormat && (uint32(format) == CAMERA_FMT_YUYV || uint32(format) == CAMERA_FMT_MJPEG) {
-			chosenFormat = format
-			foundFormat = true
-			log.Printf("Selected format 0x%08x as fallback", uint32(format))
-		}
+	// Encoder controls. Profile and level must be set before streaming
+	// starts. Failures are logged but not fatal so that other V4L2 H.264
+	// cameras that lack some controls still work.
+	controls := []struct {
+		name  string
+		id    webcam.ControlID
+		value int32
+	}{
+		{"h264_profile (constrained baseline)", ctrlH264Profile, h264ProfileConstrainedBaseline},
+		{"h264_level (3.1)", ctrlH264Level, h264Level31},
+		{"video_bitrate", ctrlVideoBitrate, int32(vc.cfg.Bitrate)},
+		{"h264_i_frame_period", ctrlH264IFramePeriod, int32(vc.cfg.KeyInterval)},
+		{"repeat_sequence_header", ctrlRepeatSequenceHeader, 1},
 	}
-
-	if !foundFormat {
-		cam.Close()
-		return nil, fmt.Errorf("no suitable pixel format found")
-	}
-
-	// Set the format - Get the resulting format, width, and height
-	resultFormat, resultWidth, resultHeight, err := cam.SetImageFormat(chosenFormat, uint32(width), uint32(height))
-	if err != nil {
-		cam.Close()
-		return nil, fmt.Errorf("failed to set image format: %w", err)
-	}
-
-	// Set the framerate
-	err = cam.SetFramerate(float32(fps))
-	if err != nil {
-		cam.Close()
-		return nil, fmt.Errorf("failed to set framerate: %w", err)
-	}
-
-	// Attempt to configure camera to generate key frames more frequently
-	// This is critical for H.264 playback in browsers
-	if uint32(chosenFormat) == CAMERA_FMT_H264 {
-		log.Println("Configuring H.264 camera for better keyframe support")
-		
-		// Try to set GOP size to 15 (meaning every 15th frame is a keyframe)
-		// This is approximately 2 keyframes per second at 30fps
-		if err := setH264KeyframeInterval(devicePath, 15); err != nil {
-			log.Printf("Warning: Could not set keyframe interval: %v", err)
-			log.Println("Camera may not support forced keyframes - this could cause browser playback issues")
-		} else {
-			log.Println("Successfully set H.264 keyframe interval (GOP size) to 15 (keyframe every ~0.5 seconds)")
+	for _, c := range controls {
+		if err := cam.SetControl(c.id, c.value); err != nil {
+			log.Printf("warning: could not set %s=%d: %v", c.name, c.value, err)
 		}
 	}
 
-	// Start streaming
-	err = cam.StartStreaming()
-	if err != nil {
-		cam.Close()
-		return nil, fmt.Errorf("failed to start streaming: %w", err)
+	if err := cam.SetBufferCount(v4l2BufferCount); err != nil {
+		return fmt.Errorf("set buffer count: %w", err)
 	}
-
-	log.Printf("Successfully opened camera: %s %dx%d@%d format:0x%08x (result: %dx%d)", 
-		devicePath, width, height, fps, uint32(resultFormat), resultWidth, resultHeight)
-
-	videoCapture := &VideoCapture{
-		cam:    cam,
-		width:  int(resultWidth),
-		height: int(resultHeight),
-		fps:    fps,
-		format: uint32(resultFormat),
-		devicePath: devicePath,
+	if err := cam.StartStreaming(); err != nil {
+		return fmt.Errorf("start streaming: %w", err)
 	}
-
-	return videoCapture, nil
-}
-
-// setH264KeyframeInterval attempts to set the H.264 keyframe interval via V4L2 controls
-func setH264KeyframeInterval(devicePath string, gopSize int) error {
-	// Open the device to set controls
-	fd, err := unix.Open(devicePath, syscall.O_RDWR, 0)
-	if err != nil {
-		return fmt.Errorf("failed to open device for control: %w", err)
-	}
-	defer unix.Close(fd)
-
-	// Prepare the control structure
-	ctrl := v4l2_control{
-		id:    V4L2_CID_MPEG_VIDEO_GOP_SIZE,
-		value: int32(gopSize),
-	}
-
-	// Call the ioctl
-	_, _, errno := syscall.Syscall(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(0x40045618), // VIDIOC_S_CTRL
-		uintptr(unsafe.Pointer(&ctrl)),
-	)
-
-	if errno != 0 {
-		return fmt.Errorf("ioctl failed with errno %d", int(errno))
-	}
-
+	log.Printf("Camera %s streaming H264 %dx%d@%dfps, bitrate=%d, keyframe every %d frames",
+		vc.cfg.Device, vc.cfg.Width, vc.cfg.Height, vc.cfg.FPS, vc.cfg.Bitrate, vc.cfg.KeyInterval)
 	return nil
 }
 
-// CaptureFrame captures a single frame from the video device
-func (vc *VideoCapture) CaptureFrame() ([]byte, error) {
-	// Timeout for frame capture (5 seconds in milliseconds)
-	timeoutSec := uint32(5000)
-
-	err := vc.cam.WaitForFrame(timeoutSec)
-	if err != nil {
-		return nil, fmt.Errorf("waiting for frame failed: %w", err)
+// RequestKeyFrame asks the encoder to emit an IDR frame as soon as possible.
+// Requests are rate limited because browsers may send bursts of PLIs.
+func (vc *VideoCapture) RequestKeyFrame() {
+	vc.keyMu.Lock()
+	defer vc.keyMu.Unlock()
+	if time.Since(vc.lastKeyRequest) < minKeyFrameRequestGap {
+		return
 	}
-
-	// Capture a frame from the camera
-	frame, err := vc.cam.ReadFrame()
-	if err != nil {
-		return nil, fmt.Errorf("reading frame failed: %w", err)
+	vc.lastKeyRequest = time.Now()
+	if err := vc.cam.SetControl(ctrlForceKeyFrame, 1); err != nil {
+		log.Printf("warning: force keyframe failed: %v", err)
 	}
-
-	// If the frame is empty, return nil
-	if len(frame) == 0 {
-		return nil, nil
-	}
-
-	// Log frame size and first 5 bytes in hex for debugging
-	log.Printf("Captured frame: %d bytes, First 5 bytes (hex): %x, Format: 0x%08x", 
-		len(frame), frame[:min(len(frame), 5)], vc.format)
-
-	// Detect frame type for debugging purposes
-	if len(frame) >= 5 {
-		// Check for H.264 NAL unit start code (0x00000001)
-		if frame[0] == 0x00 && frame[1] == 0x00 && frame[2] == 0x00 && frame[3] == 0x01 {
-			nalType := frame[4] & 0x1F
-			frameType := ""
-			switch nalType {
-			case 5:  // IDR (Instantaneous Decoder Refresh) frame
-				frameType = "IDR (keyframe)"
-				log.Println("✅ SUCCESS: Captured critical IDR (keyframe) - browsers can now decode the stream!")
-			case 7:  // SPS (Sequence Parameter Set)
-				frameType = "SPS"
-			case 8:  // PPS (Picture Parameter Set)
-				frameType = "PPS"
-			case 1:  // Coded slice of a non-IDR picture
-				frameType = "P-frame"
-			case 6:  // SEI (Supplemental Enhancement Information)
-				frameType = "SEI"
-			default:
-				frameType = fmt.Sprintf("Other (type %d)", nalType)
-			}
-			log.Printf("H.264 NAL Unit: type=%d (%s)", nalType, frameType)
-			
-			// If we captured an IDR frame, this is excellent news!
-			if nalType == 5 {
-				log.Println("🎉 IDR frame captured - this should allow browsers to start decoding!")
-			}
-		}
-	}
-
-	// Return a copy of the frame data
-	result := make([]byte, len(frame))
-	copy(result, frame)
-	return result, nil
 }
 
-// Close closes the video capture device
+// Run reads frames until an unrecoverable error occurs and calls onFrame for
+// every encoded picture. It must be called from a single goroutine.
+func (vc *VideoCapture) Run(onFrame func(Frame)) error {
+	for {
+		err := vc.cam.WaitForFrame(frameWaitTimeoutSec)
+		if err != nil {
+			var timeout *webcam.Timeout
+			if errors.As(err, &timeout) {
+				log.Printf("warning: no frame from camera for %ds", frameWaitTimeoutSec)
+				continue
+			}
+			return fmt.Errorf("wait for frame: %w", err)
+		}
+
+		// GetFrame/ReleaseFrame (instead of ReadFrame) guarantees the
+		// driver does not overwrite the mmap buffer while we copy it.
+		buf, index, err := vc.cam.GetFrame()
+		if err != nil {
+			return fmt.Errorf("dequeue frame: %w", err)
+		}
+		captured := time.Now()
+		data := make([]byte, len(buf))
+		copy(data, buf)
+		if err := vc.cam.ReleaseFrame(index); err != nil {
+			return fmt.Errorf("release frame: %w", err)
+		}
+		if len(data) == 0 {
+			continue
+		}
+
+		if frame, ok := vc.assemble(data, captured); ok {
+			onFrame(frame)
+		}
+	}
+}
+
+// assemble inspects one V4L2 buffer and turns it into a complete Frame.
+// Buffers carrying only parameter sets are buffered until the next picture.
+func (vc *VideoCapture) assemble(data []byte, captured time.Time) (Frame, bool) {
+	var hasPicture, hasIDR, hasSPS, hasPPS bool
+	nals := splitNALs(data)
+	for i, nal := range nals {
+		if len(nal) == 0 {
+			continue
+		}
+		switch nal[0] & 0x1f {
+		case nalSlice:
+			hasPicture = true
+		case nalIDR:
+			hasPicture, hasIDR = true, true
+		case nalSPS:
+			hasSPS = true
+			if vc.cfg.CropRight > 0 {
+				cropped, err := cropSPSRight(nal, vc.cfg.CropRight)
+				if err != nil {
+					log.Printf("warning: cannot crop SPS (%v); disabling -crop-right", err)
+					vc.cfg.CropRight = 0
+				} else {
+					nals[i] = cropped
+					nal = cropped
+				}
+			}
+			vc.sps = append(vc.sps[:0], nal...)
+		case nalPPS:
+			hasPPS = true
+			vc.pps = append(vc.pps[:0], nal...)
+		}
+	}
+	if hasSPS && vc.cfg.CropRight > 0 {
+		data = joinNALs(nals)
+	}
+
+	if !hasPicture {
+		vc.pending = append(vc.pending, data...)
+		return Frame{}, false
+	}
+	if len(vc.pending) > 0 {
+		data = append(vc.pending, data...)
+		vc.pending = nil
+		hasSPS, hasPPS = true, true // pending only ever holds parameter sets/SEI
+	}
+	if hasIDR && !(hasSPS && hasPPS) && vc.sps != nil && vc.pps != nil {
+		data = append(joinNALs([][]byte{vc.sps, vc.pps}), data...)
+		hasSPS, hasPPS = true, true
+	}
+	return Frame{Data: data, IsKeyFrame: hasIDR, HasParams: hasSPS && hasPPS, Captured: captured}, true
+}
+
+// joinNALs builds an Annex-B buffer with 4-byte start codes.
+func joinNALs(nals [][]byte) []byte {
+	size := 0
+	for _, n := range nals {
+		size += 4 + len(n)
+	}
+	out := make([]byte, 0, size)
+	for _, n := range nals {
+		out = append(out, 0, 0, 0, 1)
+		out = append(out, n...)
+	}
+	return out
+}
+
+// splitNALs returns the NAL units (without start codes) of an Annex-B buffer.
+func splitNALs(b []byte) [][]byte {
+	var nals [][]byte
+	start := -1
+	i := 0
+	for i+2 < len(b) {
+		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 {
+			if start >= 0 {
+				end := i
+				if end > start && b[end-1] == 0 { // 4-byte start code
+					end--
+				}
+				nals = append(nals, b[start:end])
+			}
+			i += 3
+			start = i
+			continue
+		}
+		i++
+	}
+	if start >= 0 && start < len(b) {
+		nals = append(nals, b[start:])
+	}
+	return nals
+}
+
+// Close stops streaming and releases the device.
 func (vc *VideoCapture) Close() error {
-	if vc.cam != nil {
-		vc.cam.StopStreaming()
-		vc.cam.Close()
-	}
-	return nil
+	_ = vc.cam.StopStreaming()
+	return vc.cam.Close()
 }

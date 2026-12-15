@@ -1,76 +1,61 @@
 # Play From Disk 2
 
-This application streams video from a Linux camera device (e.g., /dev/video0) to a browser using WebRTC.
+Streams live video from a Linux V4L2 camera with a hardware H.264 encoder
+(for example the Raspberry Pi camera on `/dev/video0`) to browsers via WebRTC.
 
-## Features
+## How it works
 
-- Captures video from a Linux V4L2 camera device (defaults to /dev/video0)
-- Streams video using WebRTC to a browser
-- Connects to a shared signaling server 
-- Supports configurable video resolution and frame rate
-- Works specifically with `index2.html` as the receiver page
+- The camera's H.264 output is read directly through V4L2 (no ffmpeg, no
+  re-encoding). The encoder is configured for Constrained Baseline level 3.1,
+  a keyframe every second and SPS/PPS repeated on every keyframe.
+- The camera is read continuously. Frames go to the connected viewer through
+  a bounded queue; if sending falls behind, frames are dropped up to the next
+  keyframe so latency stays bounded and decoding never breaks.
+- RTP timestamps come from the frame capture time. Keyframe requests from the
+  browser (PLI/FIR) force an encoder keyframe, and lost packets are
+  retransmitted (NACK).
+- The app is the WebRTC offerer. It sends a fresh offer when it connects to
+  the signaling server, whenever a viewer joins the room, and after a session
+  ends. The browser page (`index.html` or `receiver-h264.html`) answers.
+- The Raspberry Pi camera outputs a bright column on the right edge of every
+  frame. `-crop-right` (default 2 px) hides it by rewriting the SPS cropping
+  fields, without re-encoding.
 
-## How to Run
+## Running
 
-### Prerequisites
-
-1. Make sure you have a working V4L2 camera device (e.g., /dev/video0)
-2. Install ffmpeg: `sudo apt-get install ffmpeg` (on Debian/Ubuntu) or equivalent for your system
-3. Make sure the signaling server is running on 192.168.0.174 (see `../signaling-server/` directory)
-4. Works specifically with `index2.html` as the receiver page
-
-### Steps
-
-1. Ensure the signaling server is running:
+1. Start the signaling server on a machine reachable by both the sender and
+   the viewer:
    ```
-   cd ../signaling-server
-   go run main.go
+   cd ../signaling-server && go build -o signaling-server . && ./signaling-server -addr :8080
    ```
-
-2. Open `index2.html` in your browser and click "Connect"
-
-3. Run this application:
+2. Build and copy the sender to the Pi (`make pi` for ARMv6, e.g. Pi 1/Zero;
+   `make pi64` for 64-bit OS), then run it there:
    ```
-   make run
+   ./play-from-disk2 -signal-addr "ws://<signaling-host>:8080/join?room=default"
    ```
+3. Open `index.html` in a browser, set the server to `<signaling-host>:8080`
+   and click Connect. Start order does not matter.
 
-4. The video should now stream from the camera to the browser
+### Command line options
 
-### Command Line Options
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-signal-addr` | `ws://192.168.0.174:8080/join?room=default` | Signaling server URL including the room |
+| `-video-device` | `/dev/video0` | V4L2 device with H.264 output |
+| `-width`, `-height` | `640`, `480` | Resolution |
+| `-fps` | `30` | Frame rate |
+| `-bitrate` | `1500000` | Encoder target bitrate (bit/s) |
+| `-keyframe-interval` | = fps | Frames between keyframes |
+| `-crop-right` | `2` | Pixels cropped from the right edge (0 disables) |
+| `-stun` | Google STUN | STUN server, empty to disable |
 
-The application supports various command line options:
+The sender logs camera statistics every 10 s (fps, bitrate, keyframes, max
+frame gap, queue depth, dropped frames).
 
-- `-signal-addr` - Signaling server address (default "ws://192.168.0.174:8080/join?room=default")
-- `-video-device` - Video capture device (default "/dev/video0") 
-- `-width` - Video width (default 640)
-- `-height` - Video height (default 480)
-- `-fps` - Video frames per second (default 30)
+## Building and testing
 
-Example:
 ```
-./play-from-disk2 -video-device /dev/video1 -width 1280 -height 720 -fps 30
+make test   # unit tests (run on any OS)
+make pi     # linux/arm GOARM=6 binary ./play-from-disk2
+make pi64   # linux/arm64 binary ./play-from-disk2-arm64
 ```
-
-## ARM Compilation
-
-To cross-compile for ARM platforms (like Raspberry Pi):
-
-```bash
-# For ARMv6 (32-bit)
-make pi
-
-# For ARM64 (64-bit)
-make pi64
-
-# For x86_64
-make x86_64
-```
-
-## Notes
-
-- The application acts as the WebRTC offerer (sender)
-- The browser page acts as the answerer (receiver)
-- Both connect to the same signaling server and room
-- Video frames are captured from the camera device and sent via WebRTC
-- Audio would be read from `output.ogg` if present
-- Default signaling server is now located at ws://192.168.0.174:8080

@@ -168,8 +168,6 @@ async function connect() {
   ws.onopen = () => {
     setStatus("Connected to signaling", "connected");
     logEvent("Connected, waiting for offer from sender");
-    // Create peer connection to receive the offer from the sender
-    createPeerConnection();
   };
 
   ws.onclose = () => {
@@ -186,7 +184,11 @@ async function connect() {
       const msg = JSON.parse(evt.data);
       if (msg.type === "offer") {
         logEvent("Offer received from sender");
-        
+
+        // The sender re-offers when a viewer joins or a session ends, so
+        // every offer gets a fresh peer connection.
+        createPeerConnection();
+
         // Set the remote description (the offer from the sender)
         await pc.setRemoteDescription(new RTCSessionDescription(msg.data));
         
@@ -204,7 +206,7 @@ async function connect() {
         }));
         
         logEvent("Answer sent to sender");
-      } else if (msg.type === "candidate" && msg.data) {
+      } else if (msg.type === "candidate" && msg.data && pc) {
         try {
           await pc.addIceCandidate(new RTCIceCandidate(msg.data));
         } catch (e) {
@@ -223,7 +225,12 @@ async function connect() {
   roomInput.disabled = true;
 }
 
-async function createPeerConnection() {
+function createPeerConnection() {
+  if (pc) {
+    pc.close();
+    pc = null;
+  }
+
   // Create RTCPeerConnection with STUN server
   const rtcConfig = {
     iceServers: [
@@ -233,15 +240,6 @@ async function createPeerConnection() {
   };
 
   pc = new RTCPeerConnection(rtcConfig);
-
-  // Add receive transceivers for video and audio
-  // Explicitly configure for H.264
-  pc.addTransceiver("video", { 
-    direction: "recvonly",
-    // Specify codec preferences for H.264
-    sendEncodings: []
-  });
-  pc.addTransceiver("audio", { direction: "recvonly" });
 
   pc.ontrack = (evt) => {
     logEvent(`ontrack fired! kind=${evt.track.kind}, id=${evt.track.id}, label=${evt.track.label}`);

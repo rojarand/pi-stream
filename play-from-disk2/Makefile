@@ -1,5 +1,5 @@
 # Makefile for play-from-disk2
-.PHONY: build run clean help pi pi64 x86_64
+.PHONY: build run test clean help pi pi64 x86_64
 
 # Dependencies
 GO = go
@@ -23,6 +23,7 @@ help:
 	@echo ''
 	@echo '  build    - Compile the application for current platform'
 	@echo '  run      - Run the application (streams from /dev/video0 by default)'
+	@echo '  test     - Run unit tests'
 	@echo '  clean    - Remove built binaries'
 	@echo '  pi       - Cross-compile for Raspberry Pi (ARMv6, 32-bit)'
 	@echo '  pi64     - Cross-compile for Raspberry Pi 64-bit'
@@ -50,9 +51,8 @@ run: $(BINARY_NAME)
 	@echo "Running $(APP_NAME) streaming from /dev/video0... Press Ctrl+C to stop."
 	./$(BINARY_NAME)
 
-serve:
-	@echo "Starting HTTP server on localhost:8081..."
-	$(GO) run server.go
+test:
+	$(GO) test ./...
 
 clean:
 	@echo "Cleaning up..."
