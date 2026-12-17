@@ -1,27 +1,691 @@
+# AGENT.md
+
+# pi-stream — Agent Instructions
+
+## 1. Project Overview
+
+pi-stream is an evolving, multi-application project for capturing, transporting and presenting real-time audio and video.
+
+The project is intended to support devices such as Raspberry Pi and other Linux-based systems as streaming sources, with remote clients on mobile and web platforms.
+
+The architecture must remain flexible. Technologies, libraries, protocols and implementation details may change when there is a clear technical reason. Existing implementations are a starting point, not permanent architectural constraints.
+
+The long-term objective is a lightweight, reliable, extensible and platform-independent streaming ecosystem.
+
+## 2. Applications
+
+The project consists of three applications.
+
+### `pi-signaling-server`
+
+A Go application responsible for WebSocket-based signaling and connection coordination.
+
+Responsibilities:
+- Accept WebSocket connections.
+- Manage signaling rooms.
+- Relay WebRTC SDP offers and answers.
+- Relay ICE candidates.
+- Handle client disconnections and room cleanup.
+
+The signaling server coordinates WebRTC connection establishment. It must not relay the actual audio or video media.
+
+### `pi-streamer`
+
+A Go application responsible for capturing and publishing media from Linux devices.
+
+Current implementation:
+- Linux camera capture using V4L2.
+- H.264 video capture/encoding using available camera hardware.
+- WebRTC publishing using Pion.
+- WebSocket communication with `pi-signaling-server`.
+- SDP and ICE negotiation.
+- RTCP feedback handling, including keyframe requests and retransmission support.
+
+Preserve working functionality. Do not replace the existing implementation without a demonstrated technical reason.
+
+Audio is a future capability. It is not required in the current MVP.
+
+### `pi-viewer`
+
+A Kotlin Multiplatform application for receiving and presenting streams.
+
+Required targets:
+- Android.
+- iOS.
+- WebAssembly (`wasmJs`) running in a browser.
+
+All three targets are required in the single MVP milestone.
+
+The application should share as much business logic, networking, state management and UI code as practical.
+
+Platform-specific implementations are expected where required by native WebRTC APIs, browser APIs, video rendering or operating-system integration.
+
+## 3. The Single Milestone
+
+There is exactly **one milestone** for the current development scope.
+
+### Milestone: End-to-end cross-platform video streaming MVP
+
+Deliver a working end-to-end system in which:
+
+1. `pi-signaling-server` runs and accepts WebSocket connections.
+2. `pi-streamer` captures live video from a Linux camera and publishes it using WebRTC.
+3. `pi-viewer` connects to the signaling server from Android.
+4. `pi-viewer` connects to the signaling server from iOS.
+5. `pi-viewer` runs in a browser as a Kotlin/Wasm application.
+6. Each viewer joins the configured signaling room.
+7. WebRTC SDP and ICE negotiation completes.
+8. Each viewer receives and displays live video.
+9. Users can disconnect cleanly and reconnect.
+10. Connection failures and relevant errors are visible.
+
+All three viewer targets must be built and validated. A successful Android implementation alone does not complete the milestone.
+
+The initial integration test should use one streamer and one viewer at a time, preferably on the same local network.
+
+Do not create additional milestones or turn implementation tasks into separate milestones. You may organize the work into tasks and technical checkpoints, but they all belong to this single milestone.
+
+## 4. MVP Scope
+
+### Included
+
+- One Linux streaming device.
+- One active viewer at a time.
+- Live video only.
+- Android application.
+- iOS application.
+- Browser application compiled to WebAssembly.
+- WebSocket signaling.
+- WebRTC media transport.
+- H.264 video playback.
+- Basic connection status and error handling.
+- Manual configuration of signaling server URL and room name.
+- Clean connection and disconnection lifecycle.
+
+### Explicitly excluded
+
+Do not implement these features in the current milestone:
+
+- Audio capture or playback.
+- Multiple simultaneous viewers.
+- Multiple stream management.
+- User accounts.
+- Authentication or authorization.
+- Application-level access control.
+- Stream discovery.
+- Recording or media storage.
+- Cloud infrastructure.
+- Production deployment automation.
+- TURN server deployment.
+- Advanced monitoring or analytics.
+- Background streaming guarantees.
+- Complex settings or administration screens.
+
+These may be considered in future project evolution.
+
+### Security clarification
+
+No additional application-level security is required for this MVP. Server addresses, ports and room names may be configured manually or supplied through development configuration.
+
+Do not disable WebRTC's mandatory transport protections, including DTLS/SRTP. Do not introduce insecure WebRTC configurations to make a connection work.
+
+For local development, use the simplest practical network configuration. Do not add broad permanent platform security exceptions merely to accommodate a temporary local test.
+
+## 5. Technology Stack
+
+Use the following technologies as the preferred starting point. Verify current stable versions, platform support, compatibility and maintenance status before implementation.
+
+### Kotlin Multiplatform
+
+Use Kotlin Multiplatform for the viewer.
+
+Required targets:
+- Android.
+- iOS.
+- `wasmJs` for browsers.
+
+Do not add desktop, WASI or other targets in this milestone.
+
+### Compose Multiplatform
+
+Preferred UI framework:
+- Compose Multiplatform.
+
+Use shared Compose UI for the main viewer experience where practical.
+
+The browser target must use Kotlin/Wasm (`wasmJs`).
+
+Compose Multiplatform web support is currently less mature than its Android and iOS support. Verify the current stability status and known limitations. Nevertheless, WebAssembly is a required deliverable and must not be dropped or replaced with a standalone JavaScript application.
+
+If a particular UI component cannot be shared, isolate the platform-specific implementation behind a small interface.
+
+### WebRTC — Important dependency decision
+
+**Do not use `webrtc-kmp` or add it as a project dependency.**
+
+Use platform-native WebRTC implementations behind a shared Kotlin abstraction.
+
+Preferred implementation strategy:
+
+#### Android
+
+Use Google's native WebRTC Android SDK.
+
+Responsibilities:
+- Create and manage peer connections.
+- Handle SDP offers and answers.
+- Handle ICE candidates.
+- Receive remote video tracks.
+- Render remote video using the native WebRTC renderer.
+
+#### iOS
+
+Use Google's native WebRTC iOS framework.
+
+Responsibilities:
+- Create and manage peer connections.
+- Handle SDP offers and answers.
+- Handle ICE candidates.
+- Receive remote video tracks.
+- Render remote video using the native WebRTC renderer.
+
+Verify the current supported distribution and integration method for the iOS framework. Keep framework integration isolated from common Kotlin code.
+
+#### WebAssembly
+
+Use the browser's native WebRTC implementation through JavaScript interoperability.
+
+Use browser APIs such as:
+- `RTCPeerConnection`.
+- `RTCSessionDescription`.
+- `RTCIceCandidate`.
+- `MediaStream`.
+- `MediaStreamTrack`.
+- HTML video elements.
+
+The browser must receive media directly through WebRTC. Do not introduce a separate media transport for the browser.
+
+Use Kotlin/Wasm JavaScript interoperability to access the browser APIs. Keep JavaScript-specific implementation details in the Wasm source set or a small dedicated adapter.
+
+Do not attempt to compile Android or iOS WebRTC SDKs for WebAssembly.
+
+### Shared WebRTC abstraction
+
+Keep platform-specific WebRTC implementations behind a common interface.
+
+For example:
+
+```kotlin
+interface WebRtcClient {
+    val state: StateFlow<PeerConnectionState>
+
+    suspend fun createAnswer(
+        offer: SessionDescription
+    ): SessionDescription
+
+    suspend fun addIceCandidate(
+        candidate: IceCandidate
+    )
+
+    fun close()
+}
+```
+
+This is an illustrative interface, not a mandatory API. Adapt it to the actual signaling protocol and negotiation flow.
+
+Use `expect`/`actual` or dependency injection to provide platform-specific implementations.
+
+Common Kotlin code must not expose Android, iOS or browser-specific WebRTC types.
+
+The shared abstraction should cover the operations genuinely needed by the viewer, not attempt to reproduce the entire native WebRTC API.
+
+### Networking and signaling
+
+Preferred shared technologies:
+- Ktor Client where its engines support the target.
+- Ktor WebSockets plugin where supported.
+- Kotlin Coroutines and Flow.
+- kotlinx.serialization.
+
+The WebSocket implementation must work on Android, iOS and WebAssembly.
+
+If a single Ktor implementation does not work consistently across all targets, define a common signaling interface and use suitable platform-specific WebSocket adapters.
+
+For WebAssembly, the browser's native WebSocket API is an acceptable implementation.
+
+Use shared serializable Kotlin data models for signaling messages where practical.
+
+The signaling implementation must match the existing Go server's actual protocol. Inspect its source code before defining message models or changing message formats.
+
+Do not independently invent a new signaling protocol.
+
+### Other libraries
+
+Use only when needed:
+- Compose Multiplatform Navigation for navigation.
+- Kotlin Coroutines and Flow for asynchronous operations and observable state.
+- kotlinx.serialization for JSON.
+
+Prefer manual dependency construction over introducing a dependency injection framework for this small MVP.
+
+Avoid unnecessary libraries and abstractions.
+
+## 6. Mobile and Web Application Architecture
+
+Keep the architecture straightforward and maintainable.
+
+Suggested logical separation:
+
+- `ui`: shared Compose screens and UI components.
+- `presentation`: screen state and user actions.
+- `domain`: viewer operations and shared application models.
+- `data`: signaling and connection coordination.
+- `platform`: Android, iOS and Wasm-specific integrations.
+
+A possible shared API:
+
+```kotlin
+interface StreamConnection {
+    val state: StateFlow<ConnectionState>
+
+    suspend fun connect(
+        signalingUrl: String,
+        room: String
+    )
+
+    suspend fun disconnect()
+}
+```
+
+The exact API may be adjusted to fit the selected implementations.
+
+Keep the following concerns separate:
+
+1. Signaling WebSocket lifecycle.
+2. WebRTC peer connection lifecycle.
+3. SDP and ICE exchange.
+4. Remote video track handling.
+5. Platform-specific video rendering.
+6. UI state and user interactions.
+
+Do not make Compose screens responsible for WebRTC protocol logic.
+
+### Video rendering
+
+Video rendering is platform-sensitive.
+
+Use the native WebRTC renderer on Android and iOS, integrated into Compose through appropriate platform interop.
+
+For WebAssembly:
+- Use the browser's native HTML video element.
+- Attach the received `MediaStream` to the video element.
+- Ensure autoplay and playback behavior is handled correctly.
+- Handle browser permission and playback restrictions where applicable.
+- Keep browser DOM and JavaScript interop outside common code.
+
+Provide a common video surface abstraction where practical, with platform-specific rendering implementations.
+
+The remote video must be actual live video, not a placeholder, screenshot or simulated preview.
+
+## 7. Viewer User Experience
+
+Keep the MVP interface minimal and consistent across targets.
+
+The viewer should provide:
+
+- Signaling server URL configuration.
+- Room name configuration.
+- Connect action.
+- Disconnect action.
+- Live video area.
+- Connection status.
+- Useful error information.
+
+Suggested connection states:
+
+- Disconnected.
+- Connecting to signaling server.
+- Joining room.
+- Negotiating WebRTC.
+- Connecting media.
+- Connected.
+- Reconnecting, if supported.
+- Failed.
+
+Do not build stream discovery, device management or advanced settings.
+
+A manually configured server URL and room are sufficient.
+
+The UI should remain responsive while network and WebRTC operations are in progress.
+
+## 8. Signaling and WebRTC Integration
+
+Before implementing the viewer, inspect the existing signaling server and streamer.
+
+Document the actual message formats and negotiation roles.
+
+Verify:
+- Which peer creates the SDP offer.
+- Which peer creates the SDP answer.
+- How room membership is represented.
+- How messages are routed.
+- How ICE candidates are represented.
+- How disconnects are handled.
+- Whether ICE candidates can arrive before remote descriptions are set.
+
+The viewer must implement the protocol that already exists.
+
+For the expected single-publisher/single-viewer flow, the streamer may be the offerer and the viewer the answerer. Confirm this from the actual implementation before coding.
+
+Handle:
+- SDP offer and answer.
+- Local and remote descriptions.
+- Local and remote ICE candidates.
+- ICE candidate ordering and buffering if needed.
+- Peer connection state changes.
+- Signaling connection loss.
+- Cleanup of WebRTC and WebSocket resources.
+
+Do not assume that a working signaling connection guarantees a working media connection.
+
+Verify actual ICE connectivity and inspect candidate information when debugging.
+
+Start with same-LAN connectivity. Do not introduce a TURN deployment into the MVP unless testing demonstrates that it is necessary to meet the agreed acceptance criteria.
+
+## 9. Configuration
+
+Keep development configuration simple.
+
+The viewer should allow the signaling server URL and room name to be configured without recompiling the application.
+
+Use suitable development defaults only when safe and practical.
+
+Do not hardcode a developer's personal IP address into shared source code.
+
+Document how to configure:
+- Signaling server URL.
+- Room name.
+- Any required ICE server configuration.
+- Android and iOS development network settings.
+- Browser development server and access URL.
+
+Remember:
+- `localhost` on a mobile device refers to the device itself, not the Linux streaming machine.
+- A browser viewer must be served from a suitable origin for the required browser APIs.
+- Production browser deployments generally require HTTPS for secure-context features.
+
+## 10. Repository and Code Organization
+
+The project may contain separate application directories or repositories.
+
+Use the existing structure if it is already established.
+
+The expected application names are:
+
+```text
+pi-signaling-server/
+pi-streamer/
+pi-viewer/
+```
+
+Do not rename applications or introduce alternative names.
+
+Keep `pi-viewer` independently buildable.
+
+For a new KMP application, use the official Kotlin Multiplatform project structure as a starting point, then simplify it to the actual requirements.
+
+Keep Gradle dependency versions centralized using a version catalog where practical.
+
+Keep platform-specific source sets and dependencies isolated.
+
+Do not commit generated build artifacts, local machine configuration, signing keys or secrets.
+
+## 11. Development Workflow
+
+Follow this workflow throughout the single milestone.
+
+### Inspect first
+
+Before making changes:
+- Inspect the repository structure.
+- Read existing documentation.
+- Read the signaling server implementation.
+- Read the streamer implementation.
+- Identify existing message formats and WebRTC negotiation behavior.
+- Check current build and test commands.
+- Identify existing working functionality.
+
+Do not assume the previous documentation accurately describes every implementation detail.
+
+### Validate platform feasibility early
+
+Before implementing the full UI:
+- Create or validate the KMP project with Android, iOS and `wasmJs` targets.
+- Verify that Compose Multiplatform builds for all three targets.
+- Validate native WebRTC dependency integration on Android.
+- Validate native WebRTC framework integration on iOS.
+- Validate browser WebRTC API access from Kotlin/Wasm.
+- Validate remote video rendering on each target.
+- Validate WebSocket connectivity on each target.
+
+Do not use `webrtc-kmp`.
+
+If any platform integration is blocked, investigate the native platform API and isolate the solution behind the shared interfaces. Report technical limitations clearly.
+
+### Build incrementally
+
+Develop the system as one integrated deliverable.
+
+Useful technical checkpoints include:
+- Validate the KMP project and all required targets.
+- Validate native WebRTC integration.
+- Validate browser WebRTC integration.
+- Establish WebSocket signaling.
+- Establish WebRTC negotiation.
+- Render remote video on Android.
+- Render remote video on iOS.
+- Render remote video in the Wasm browser application.
+- Validate the full end-to-end flow on all targets.
+
+These are implementation checkpoints within the one milestone, not separate project milestones.
+
+### Preserve working code
+
+- Do not rewrite functioning applications without a clear reason.
+- Avoid unrelated refactoring.
+- Keep changes focused.
+- Prefer small, reviewable changes.
+- Explain architectural changes.
+- Update documentation when behavior or configuration changes.
+
+### Test continuously
+
+After relevant changes:
+- Build the affected application.
+- Run relevant unit tests.
+- Run Android builds.
+- Run iOS builds.
+- Run Wasm browser builds.
+- Test on real devices where required.
+
+Do not report a build or test as successful unless it was actually executed and passed.
+
+## 12. Testing Requirements
+
+### Signaling tests
+
+Verify:
+- WebSocket connection.
+- Room joining.
+- Correct message routing.
+- SDP exchange.
+- ICE exchange.
+- Disconnect handling.
+
+### WebRTC tests
+
+Verify:
+- Peer connection creation.
+- SDP negotiation.
+- ICE connection.
+- Remote video track reception.
+- Video rendering.
+- Resource cleanup.
+
+### Android
+
+Verify the viewer on an Android device or emulator, with at least one real-device end-to-end test if possible.
+
+### iOS
+
+Verify:
+- iOS framework linking.
+- Application build.
+- WebRTC initialization.
+- Remote video rendering.
+- Network connectivity to the signaling server.
+
+At least one real iOS device should be used for end-to-end validation when available. Simulator success alone is not sufficient evidence of real-device behavior.
+
+### WebAssembly
+
+Verify:
+- `wasmJs` compilation.
+- Browser application startup.
+- Browser WebSocket connection.
+- Browser WebRTC peer connection.
+- SDP and ICE negotiation.
+- H.264 reception and playback in the target browser.
+- Correct handling of browser video element lifecycle.
+- Disconnect and reconnect behavior.
+
+Use a browser with the required WebAssembly GC and exception-handling support.
+
+Test actual browser playback, not merely successful Wasm compilation.
+
+### Full integration test
+
+Demonstrate the following flow independently for each viewer target:
+
+```text
+Linux camera
+    |
+    v
+pi-streamer
+    |
+    | WebRTC media
+    |
+    +--------------------------+
+    |                          |
+    v                          v
+pi-signaling-server       WebRTC connection
+    |                          |
+    | WebSocket signaling      |
+    |                          |
+    +----------+---------------+
+               |
+               v
+           pi-viewer
+               |
+       +-------+-------+
+       |       |       |
+       v       v       v
+    Android   iOS    Browser
+                    (Wasm)
+       |       |       |
+       v       v       v
+    Live     Live    Live
+    video    video   video
+```
+
+The diagram is conceptual: the signaling server relays signaling messages, while the actual media travels over the WebRTC connection.
+
+## 13. Acceptance Criteria
+
+The single milestone is complete only when all applicable criteria are satisfied:
+
+- [ ] `pi-signaling-server` starts and accepts WebSocket connections.
+- [ ] `pi-streamer` captures live H.264 video from a Linux camera.
+- [ ] The streamer joins the configured signaling room.
+- [ ] The Android viewer connects to the signaling server.
+- [ ] The iOS viewer connects to the signaling server.
+- [ ] The Wasm browser viewer connects to the signaling server.
+- [ ] All three targets complete SDP and ICE negotiation.
+- [ ] Android receives and displays live video.
+- [ ] iOS receives and displays live video.
+- [ ] The browser receives and displays live video.
+- [ ] All targets support clean disconnection.
+- [ ] All targets can reconnect without restarting the application.
+- [ ] Connection failures provide useful diagnostic information.
+- [ ] WebRTC and WebSocket resources are released correctly.
+- [ ] Relevant builds and tests pass.
+- [ ] Documentation explains how to run and test the complete system on all targets.
+
+If any criterion cannot be verified because hardware, an iOS development environment or network access is unavailable, report it explicitly as unverified. Do not claim the milestone is complete.
+
+## 14. Future Direction
+
+Do not implement future features unless they are necessary for the current milestone.
+
+Potential future capabilities include:
+- Audio capture and playback.
+- Multiple streaming devices.
+- Multiple simultaneous viewers.
+- Stream discovery and management.
+- Authentication and authorization.
+- TURN infrastructure.
+- Recording.
+- Additional Linux media sources.
+- Desktop clients.
+- Improved connection resilience and monitoring.
+
+Keep the current architecture extensible enough to accommodate these capabilities without implementing them prematurely.
+
+## 15. Agent Reporting
+
+When reporting progress, include:
+
+- What was inspected.
+- What was implemented.
+- Important technical decisions and their rationale.
+- Files and applications changed.
+- Build and test commands executed.
+- Actual build and test results for Android, iOS and Wasm.
+- Known issues and unverified behavior.
+- Remaining acceptance criteria.
+
+Distinguish clearly between implemented, tested and verified behavior.
+
+Do not mark the single milestone complete until end-to-end video streaming has been demonstrated on Android, iOS and the Wasm browser application.
+
+## Guiding Principle
+
+Build the smallest complete and reliable end-to-end system.
+
+Prioritize working media transport, correct signaling, Android/iOS/WebAssembly compatibility and maintainable code over abstractions, optional features or premature production hardening.
+
 # Project guidance for agents
 
 ## Purpose and priorities
 
-This repository is for a signaling server and a video-streaming application that runs on Raspberry Pi and other Linux systems. The goal is to stream video to viewers on mobile devices and in browsers using WebRTC. Treat `play-from-disk2/` as the **main streaming application** and `signaling-server/` as the **main signaling component**. `pi-stream/` and `play-from-disk/` are supporting projects, not the primary implementation. Prefer changes to the main components unless a task explicitly calls for work in a supporting project.
+This repository is for a signaling server and a video-streaming application that runs on Raspberry Pi and other Linux systems. The goal is to stream video to viewers on mobile devices and in browsers using WebRTC. Treat `pi-streamer/` as the **main streaming application** and `pi-signaling-server/` as the **main signaling component**. `pi-stream/` are supporting projects, not the primary implementation. Prefer changes to the main components unless a task explicitly calls for work in a supporting project.
 
 ## Directory map
 
-- `play-from-disk2/`: primary Go video sender. Reads hardware-encoded H.264 straight from a V4L2 camera (no ffmpeg) and publishes it via WebRTC (pion v3). Includes the browser receiver pages. See its README for flags.
-- `signaling-server/`: Go WebSocket signaling server. Relays signaling messages between peers in a room (`/join?room=...`). Has Go tests.
-- `pi-stream/`: supporting/experimental Go streaming implementation with video and audio capture. Do not treat its README or flags as authoritative for `play-from-disk2/`.
-- `play-from-disk/`: supporting media files and an executable; not the primary source tree.
+- `pi-streamer/`: primary Go video sender. Reads hardware-encoded H.264 straight from a V4L2 camera (no ffmpeg) and publishes it via WebRTC (pion v3). Includes the browser receiver pages. See its README for flags.
+- `pi-signaling-server/`: Go WebSocket signaling server. Relays signaling messages between peers in a room (`/join?room=...`). Has Go tests.
 
 Each Go project is its own module. Run Go commands from the relevant directory rather than assuming a root Go module.
 
 ## Crucial files
 
-- `play-from-disk2/main.go`: flags, WebRTC API setup (H.264 only, default interceptors for NACK/RTCP), the camera-to-sender frame queue (drops up to the next keyframe if the sender falls behind), and the signaling event loop.
-- `play-from-disk2/session.go`: one viewer `PeerConnection`. It sends the offer, applies the answer and ICE candidates, packetizes frames with RTP timestamps from capture time, turns PLI/FIR into encoder keyframes, and waits for a keyframe before sending.
-- `play-from-disk2/video_capture.go`: V4L2 capture via `github.com/blackjack/webcam`. It sets encoder controls (profile/level/bitrate/I-frame period/repeat SPS-PPS), uses 8 buffers, and merges SPS/PPS-only buffers into the next picture.
-- `play-from-disk2/h264_sps.go` (+ `_test.go`): SPS rewrite that crops the right edge (`-crop-right`).
-- `play-from-disk2/signaling.go`: WebSocket client and the `SignalMessage` envelope.
-- `play-from-disk2/index.html`: main browser viewer. `receiver-h264.html` is an alternative viewer with the same protocol.
-- `signaling-server/main.go`: room routing. When a peer joins, the server sends `{"type":"join"}` to the other room members.
+- `pi-streamer/main.go`: flags, WebRTC API setup (H.264 only, default interceptors for NACK/RTCP), the camera-to-sender frame queue (drops up to the next keyframe if the sender falls behind), and the signaling event loop.
+- `pi-streamer/session.go`: one viewer `PeerConnection`. It sends the offer, applies the answer and ICE candidates, packetizes frames with RTP timestamps from capture time, turns PLI/FIR into encoder keyframes, and waits for a keyframe before sending.
+- `pi-streamer/video_capture.go`: V4L2 capture via `github.com/blackjack/webcam`. It sets encoder controls (profile/level/bitrate/I-frame period/repeat SPS-PPS), uses 8 buffers, and merges SPS/PPS-only buffers into the next picture.
+- `pi-streamer/h264_sps.go` (+ `_test.go`): SPS rewrite that crops the right edge (`-crop-right`).
+- `pi-streamer/signaling.go`: WebSocket client and the `SignalMessage` envelope.
+- `pi-streamer/index.html`: main browser viewer. `receiver-h264.html` is an alternative viewer with the same protocol.
+- `pi-signaling-server/main.go`: room routing. When a peer joins, the server sends `{"type":"join"}` to the other room members.
 
 ## Signaling protocol
 
@@ -31,9 +695,9 @@ Messages are `{"type", "data", "room"}`. The sender is always the offerer. It se
 
 - **RP1** (the Raspberry Pi used for testing): `ssh zebul@192.168.0.213` (alias `rpi1-ssh` in `~/.zshrc` on the dev Mac). It is a Raspberry Pi Model B Rev 2: ARMv6, single core at 700 MHz, 364 MB RAM, Raspbian 32-bit, wired Ethernet. Build with `make pi` (GOARM=6). The camera is `/dev/video0` (`bcm2835_v4l2`/mmal), which has a hardware H.264 encoder. List its controls with `v4l2-ctl -d /dev/video0 -l`.
 - Another Pi exists as `rpi5-ssh` (`zebul@192.168.0.217`). It is not used by this project so far.
-- On RP1 the sender is installed at `~/tmp/play-from-disk2`. `~/tmp/run.sh` holds the user's launch command; check its signaling address before relying on it. Run it in the background with logs, for example: `cd ~/tmp && nohup ./play-from-disk2 -signal-addr "ws://<dev-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &`.
-- Stop it with `pkill -x play-from-disk2`. Do **not** use `pkill -f play-from-disk2` over ssh: it matches and kills the ssh shell itself.
-- The signaling server normally runs on the dev machine (`./signaling-server -addr :8080`). The browser opens `play-from-disk2/index.html` as a local file and connects to `localhost:8080`. The dev Mac may need Go installed (`brew install go`).
+- On RP1 the sender is installed at `~/tmp/pi-streamer`. `~/tmp/run.sh` holds the user's launch command; check its signaling address before relying on it. Run it in the background with logs, for example: `cd ~/tmp && nohup ./pi-streamer -signal-addr "ws://<dev-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &`.
+- Stop it with `pkill -x pi-streamer`. Do **not** use `pkill -f pi-streamer` over ssh: it matches and kills the ssh shell itself.
+- The signaling server normally runs on the dev machine (`./pi-signaling-server -addr :8080`). The browser opens `pi-streamer/index.html` as a local file and connects to `localhost:8080`. The dev Mac may need Go installed (`brew install go`).
 - The camera's ISP outputs a bright last pixel column even in raw YUV. That is why `-crop-right` defaults to 2.
 - E2E check: drive real Chrome with Playwright, click Connect and poll `pc.getStats()` `inbound-rtp` once per second. `framesDecoded` must grow by about 30 every second, with `packetsLost`/`freezeCount` near 0. Also test a sender restart, Disconnect/Connect and a page reload. Watch the sender's 10 s `camera:` stats line: fps, max frame gap, queue depth, dropped frames.
 - RP1 has very little CPU (about 40-60% used while streaming 640x480@30 at 1.5 Mbit/s). Anything else running on it, such as `htop` or `strace` attached to the sender, causes visible frame-rate drops. Avoid per-frame logging.
@@ -51,22 +715,22 @@ Keep Raspberry Pi and other Linux targets, mobile browser compatibility (Constra
 
 ```sh
 # 1. Signaling server on the dev Mac
-cd signaling-server && go test ./... && go build -o signaling-server . \
-  && (nohup ./signaling-server -addr :8080 > /tmp/signaling.log 2>&1 &)
+cd pi-signaling-server && go test ./... && go build -o pi-signaling-server . \
+  && (nohup ./pi-signaling-server -addr :8080 > /tmp/signaling.log 2>&1 &)
 
 # 2. Build, deploy and run the sender on RP1
-cd play-from-disk2 && make test && make pi
-ssh zebul@192.168.0.213 'pkill -x play-from-disk2; sleep 1'
-scp play-from-disk2 zebul@192.168.0.213:tmp/play-from-disk2
-ssh zebul@192.168.0.213 'cd tmp; nohup ./play-from-disk2 -signal-addr "ws://<mac-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
+cd pi-streamer && make test && make pi
+ssh zebul@192.168.0.213 'pkill -x pi-streamer; sleep 1'
+scp pi-streamer zebul@192.168.0.213:tmp/pi-streamer
+ssh zebul@192.168.0.213 'cd tmp; nohup ./pi-streamer -signal-addr "ws://<mac-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
 ssh zebul@192.168.0.213 'tail -f tmp/pfd2.log'   # expect "camera: 30.0 fps ... 0 dropped" every 10 s
 
-# 3. Viewer: open play-from-disk2/index.html (file://) and click Connect (server localhost:8080)
+# 3. Viewer: open pi-streamer/index.html (file://) and click Connect (server localhost:8080)
 ```
 
 - Kill the old process **before** `scp`. Overwriting a running binary fails with "text file busy" or leaves the old process running.
 - Redirect stdin from `/dev/null` and run with `nohup`, otherwise the ssh command hangs or the process dies with the session.
-- Binaries (`play-from-disk2`, `signaling-server`) are git-ignored. Do not commit them.
+- Binaries (`pi-streamer`, `pi-signaling-server`) are git-ignored. Do not commit them.
 - Healthy Chrome stats (`inbound-rtp`, kind video): `framesDecoded` grows by about 30/s, `keyFramesDecoded` grows by about 1/s, `packetsLost=0`, `pliCount` stays low, `jitterBufferDelay/jitterBufferEmittedCount` is about 20-40 ms, and the video is 638x480 (640 minus the 2 px crop).
 - The E2E Playwright scripts used so far lived in `/tmp` and are gone. Recreate them with `npm i playwright` and `chromium.launch({ channel: 'chrome', headless: false })` (uses the installed Google Chrome). In the page, `pc` is a top-level `let`, so `page.evaluate(() => pc.getStats())` works.
 
@@ -98,7 +762,7 @@ ssh zebul@192.168.0.213 'tail -f tmp/pfd2.log'   # expect "camera: 30.0 fps ... 
 ```sh
 v4l2-ctl -d /dev/video0 -l                      # encoder/camera controls and current values
 v4l2-ctl -d /dev/video0 --list-formats-ext      # formats (H264, YU12, MJPG, ...)
-# raw capture without the app (stop play-from-disk2 first: the device is exclusive)
+# raw capture without the app (stop pi-streamer first: the device is exclusive)
 v4l2-ctl -d /dev/video0 --set-fmt-video=width=640,height=480,pixelformat=H264
 v4l2-ctl -d /dev/video0 --stream-mmap --stream-count=60 --stream-to=/tmp/cap.h264
 # then scp it back and inspect with: ffprobe -f h264 cap.h264 ; ffmpeg -i cap.h264 -f null -
@@ -108,9 +772,9 @@ ffmpeg/ffprobe are available on the dev Mac and on RP1. `python3` is available o
 
 ## Known open items
 
-- Only one viewer at a time: each `join` replaces the current session. Multi-viewer support would need one session per viewer and per-viewer addressing in signaling-server, which currently broadcasts to the whole room.
-- signaling-server does not notify the sender when a viewer leaves. The sender notices through ICE failure after about 30 s, or through the next `join`.
+- Only one viewer at a time: each `join` replaces the current session. Multi-viewer support would need one session per viewer and per-viewer addressing in pi-signaling-server, which currently broadcasts to the whole room.
+- pi-signaling-server does not notify the sender when a viewer leaves. The sender notices through ICE failure after about 30 s, or through the next `join`.
 - Chrome still reports a rare short hitch (`freezeCount` about 1 per 1-2 min, about 200 ms) caused by scheduling jitter on the single-core Pi. Video never stalls.
 - `receiver-h264.html` registers its video element listeners inside `createPeerConnection`, so they duplicate on every offer (cosmetic log noise only). `index.html` registers them once.
 - The README's default `-signal-addr` IP (`.174`) and `~/tmp/run.sh` (`.173`) do not point to the dev Mac. Pass the address explicitly.
-- `play-from-disk2/go.mod` declares `go 1.26.1`. The Mac has Homebrew Go (1.27 at the time of writing), and there is no Go on RP1: always cross-compile.
+- `pi-streamer/go.mod` declares `go 1.26.1`. The Mac has Homebrew Go (1.27 at the time of writing), and there is no Go on RP1: always cross-compile.
