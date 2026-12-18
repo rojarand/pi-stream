@@ -14,6 +14,8 @@
 
 The service is intentionally colocated with the camera streamer on the reference Raspberry Pi. The streamer connects to `ws://127.0.0.1:8080/join?room=<room>`, while viewers connect to the Pi's LAN address. If signaling is hosted elsewhere, the streamer service can still be configured with a different signaling URL, but the installer defaults to the colocated topology.
 
+When a peer disconnects, the server immediately sends a `leave` message to the remaining room peers. This lets the streamer close its WebRTC session and release the camera without waiting for ICE timeout detection, which can take approximately 30 seconds.
+
 ## Installation
 
 From the repository checkout on a development machine with Go and SSH access:

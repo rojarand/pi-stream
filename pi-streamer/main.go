@@ -50,68 +50,76 @@ func main() {
 		iceServers = []webrtc.ICEServer{{URLs: []string{*stunURL}}}
 	}
 
-	capture, err := NewVideoCapture(CaptureConfig{
-		Device: *videoDevice, Width: *width, Height: *height, FPS: *fps,
-		Bitrate: *bitrate, KeyInterval: *keyInterval, CropRight: *cropRight,
-	})
-	if err != nil {
-		log.Fatalf("Failed to open video device: %v", err)
-	}
-	defer capture.Close()
-
-	// The camera is read continuously, whether or not a viewer is
-	// connected. This keeps the V4L2 queue empty so a viewer always gets
-	// live frames instead of stale buffered ones. Frames are handed to the
-	// sender through a bounded queue (about one second); if sending falls
-	// behind, frames are dropped up to the next keyframe so latency stays
-	// bounded and the viewer's decoder never sees a broken reference chain.
 	var current atomic.Pointer[Session]
-	queue := make(chan Frame, *fps)
-	go func() {
-		for f := range queue {
-			if s := current.Load(); s != nil {
-				s.WriteFrame(f)
-			}
+	var capture *VideoCapture
+	var queue chan Frame
+	startCapture := func() error {
+		if capture != nil {
+			return nil
 		}
-	}()
-	go func() {
-		var frames, keyFrames, dropped, bytes, maxQueued int
-		var maxGap time.Duration
-		var lastCaptured time.Time
-		skipToKeyFrame := false
-		lastStats := time.Now()
-		err := capture.Run(func(f Frame) {
-			frames++
-			if !lastCaptured.IsZero() {
-				maxGap = max(maxGap, f.Captured.Sub(lastCaptured))
-			}
-			lastCaptured = f.Captured
-			maxQueued = max(maxQueued, len(queue))
-			bytes += len(f.Data)
-			if f.IsKeyFrame {
-				keyFrames++
-			}
-			if skipToKeyFrame && !f.IsKeyFrame {
-				dropped++
-			} else {
-				select {
-				case queue <- f:
-					skipToKeyFrame = false
-				default:
-					dropped++
-					skipToKeyFrame = true
-					capture.RequestKeyFrame()
+		var err error
+		capture, err = NewVideoCapture(CaptureConfig{Device: *videoDevice, Width: *width, Height: *height, FPS: *fps, Bitrate: *bitrate, KeyInterval: *keyInterval, CropRight: *cropRight})
+		if err != nil {
+			return err
+		}
+		queue = make(chan Frame, *fps)
+		go func(c *VideoCapture, q chan Frame) {
+			for f := range q {
+				if s := current.Load(); s != nil {
+					s.WriteFrame(f)
 				}
 			}
-			if d := time.Since(lastStats); d >= statsInterval {
-				log.Printf("camera: %.1f fps, %d kbps, %d keyframes, max frame gap %s, max queued %d, %d dropped (sender behind) in last %s",
-					float64(frames)/d.Seconds(), int(float64(bytes)*8/d.Seconds()/1000), keyFrames,
-					maxGap.Round(time.Millisecond), maxQueued, dropped, d.Round(time.Second))
-				frames, keyFrames, dropped, bytes, maxQueued, maxGap, lastStats = 0, 0, 0, 0, 0, 0, time.Now()
+			_ = c.Close()
+		}(capture, queue)
+		go func(c *VideoCapture, q chan Frame) {
+			var frames, keyFrames, dropped, bytes, maxQueued int
+			var maxGap time.Duration
+			var lastCaptured time.Time
+			skipToKeyFrame := false
+			lastStats := time.Now()
+			err := c.Run(func(f Frame) {
+				frames++
+				if !lastCaptured.IsZero() {
+					maxGap = max(maxGap, f.Captured.Sub(lastCaptured))
+				}
+				lastCaptured = f.Captured
+				maxQueued = max(maxQueued, len(q))
+				bytes += len(f.Data)
+				if f.IsKeyFrame {
+					keyFrames++
+				}
+				if skipToKeyFrame && !f.IsKeyFrame {
+					dropped++
+				} else {
+					select {
+					case q <- f:
+						skipToKeyFrame = false
+					default:
+						dropped++
+						skipToKeyFrame = true
+						c.RequestKeyFrame()
+					}
+				}
+				if d := time.Since(lastStats); d >= statsInterval {
+					log.Printf("camera: %.1f fps, %d kbps, %d keyframes, max frame gap %s, max queued %d, %d dropped (sender behind) in last %s", float64(frames)/d.Seconds(), int(float64(bytes)*8/d.Seconds()/1000), keyFrames, maxGap.Round(time.Millisecond), maxQueued, dropped, d.Round(time.Second))
+					frames, keyFrames, dropped, bytes, maxQueued, maxGap, lastStats = 0, 0, 0, 0, 0, 0, time.Now()
+				}
+			})
+			if err != nil {
+				log.Printf("Video capture stopped: %v", err)
 			}
-		})
-		log.Fatalf("Video capture stopped: %v", err)
-	}()
+			close(q)
+		}(capture, queue)
+		return nil
+	}
+	stopCapture := func() {
+		if capture != nil {
+			_ = capture.Close()
+			capture = nil
+			queue = nil
+			current.Store(nil)
+		}
+	}
 
 	sessionID := 0
 	for {
@@ -125,6 +133,10 @@ func main() {
 
 		var session *Session
 		startSession := func(reason string) {
+			if err := startCapture(); err != nil {
+				log.Printf("failed to start camera: %v", err)
+				return
+			}
 			if session != nil {
 				session.Close()
 			}
@@ -141,9 +153,7 @@ func main() {
 			current.Store(s)
 		}
 
-		// Offer right away in case a viewer is already waiting in the room;
-		// otherwise a new offer is sent whenever a viewer joins.
-		startSession("signaling connected")
+		// The camera remains stopped until the signaling server tells us that a viewer joined.
 
 	loop:
 		for {
@@ -158,17 +168,17 @@ func main() {
 				}
 				handleSignal(msg, session, startSession)
 			case <-sessionDone:
-				log.Printf("[session %d] ended, offering a new session", session.id)
+				log.Printf("[session %d] ended, stopping camera", session.id)
 				current.Store(nil)
 				session = nil
-				time.Sleep(time.Second)
-				startSession("previous session ended")
+				stopCapture()
 			}
 		}
 
 		if session != nil {
 			session.Close()
 		}
+		stopCapture()
 		current.Store(nil)
 		_ = sig.Close()
 		time.Sleep(retryDelay)
@@ -203,6 +213,11 @@ func handleSignal(msg SignalMessage, session *Session, startSession func(string)
 		}
 		if err := session.AddCandidate(c); err != nil {
 			log.Printf("[session %d] add candidate: %v", session.id, err)
+		}
+	case "leave":
+		if session != nil {
+			log.Printf("[session %d] viewer left", session.id)
+			session.Close()
 		}
 	case "offer":
 		// Another sender in the same room; ignore.

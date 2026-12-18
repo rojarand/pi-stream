@@ -164,6 +164,18 @@ func (s *SignalingServer) removeClient(client *Client) {
 
 	if client.room != "" {
 		if roomClients, ok := s.rooms[client.room]; ok {
+			// Tell remaining peers immediately so senders can release hardware
+			// instead of waiting for WebRTC ICE failure detection.
+			leaveMsg, _ := json.Marshal(SignalMessage{Type: "leave", Data: map[string]string{"status": "peer_left"}, Room: client.room})
+			for peer := range roomClients {
+				if peer != client {
+					select {
+					case peer.send <- leaveMsg:
+					default:
+						log.Printf("Failed to send leave message to client %p", peer)
+					}
+				}
+			}
 			delete(roomClients, client)
 			if len(roomClients) == 0 {
 				delete(s.rooms, client.room)
