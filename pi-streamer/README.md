@@ -42,7 +42,7 @@ Streams live video from a Linux V4L2 camera with a hardware H.264 encoder
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-signal-addr` | `ws://192.168.0.174:8080/join?room=default` | Signaling server URL including the room |
+| `-signal-addr` | `ws://127.0.0.1:8080/join?room=default` | Signaling server URL including the room |
 | `-video-device` | `/dev/video0` | V4L2 device with H.264 output |
 | `-width`, `-height` | `640`, `480` | Resolution |
 | `-fps` | `30` | Frame rate |

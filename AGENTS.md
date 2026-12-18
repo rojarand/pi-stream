@@ -823,3 +823,21 @@ ffmpeg/ffprobe are available on the dev Mac and on RP1. `python3` is available o
 - The README's default `-signal-addr` IP (`.174`) is stale and `~/tmp/run.sh` (`.173`) may not point to the dev Mac. Pass the address explicitly.
 - pi-viewer: iOS has only been tested on the simulator (portrait), and Android only on the emulator. No automatic reconnect after the signaling connection is lost.
 - `pi-streamer/go.mod` declares `go 1.26.1`. The Mac has Homebrew Go (1.27 at the time of writing), and there is no Go on RP1: always cross-compile.
+
+## Architecture specification updates
+
+Every change request made during an agent session is part of the project's architecture specification. Before implementing a request, identify the affected architecture specification in the relevant project folder and update it in the same change when the request changes behavior, deployment, interfaces, runtime responsibilities or operational procedures. Do not leave session-requested architecture decisions only in chat or code comments. If no suitable specification exists, create one in the affected project's documentation directory.
+
+## Project-local deployment scripts
+
+Every application project must provide standalone operational scripts under its own `scripts/` directory. Do not put project-specific installation logic only in the repository-level `scripts/` directory. The root scripts may orchestrate project scripts, but each project script must be independently runnable from the repository checkout and use the shared defaults in `config/development.sh`.
+
+- `pi-signaling-server/scripts/build.sh` tests and cross-compiles the signaling server.
+- `pi-signaling-server/scripts/run-locally.sh` builds and runs it on the development machine.
+- `pi-signaling-server/scripts/install-service.sh` installs and enables the signaling systemd service, using its build script.
+- `pi-signaling-server/scripts/uninstall-service.sh` removes only the signaling service.
+- `pi-streamer/scripts/build.sh` tests and cross-compiles the streamer.
+- `pi-streamer/scripts/run-locally.sh` builds and runs it against a local signaling server.
+- `pi-streamer/scripts/install-service.sh` installs and enables the streamer systemd service, using its build script.
+- `pi-streamer/scripts/uninstall-service.sh` removes only the streamer service.
+- `scripts/install-services.sh` is orchestration only and delegates to those project scripts.

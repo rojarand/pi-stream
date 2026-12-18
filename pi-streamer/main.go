@@ -22,7 +22,7 @@ const (
 )
 
 func main() {
-	signalAddr := flag.String("signal-addr", "ws://192.168.0.174:8080/join?room=default", "Signaling server WebSocket URL (must include ?room=...)")
+	signalAddr := flag.String("signal-addr", "ws://127.0.0.1:8080/join?room=default", "Signaling server WebSocket URL (must include ?room=...)")
 	videoDevice := flag.String("video-device", "/dev/video0", "V4L2 capture device with H.264 output")
 	width := flag.Int("width", 640, "Video width")
 	height := flag.Int("height", 480, "Video height")

@@ -24,7 +24,7 @@ On the development machine (macOS or Linux):
 - Go (`brew install go`) for the servers.
 - For the viewer: Android Studio with Android SDK 37, Xcode (iOS), Google Chrome (browser).
 - ssh access to the Pi with a key (no password prompt). The scripts default to
-  `zebul@192.168.0.213`.
+  `rpi1-ssh`.
 
 On the Pi: a camera with a hardware H.264 encoder on `/dev/video0` (for example the Raspberry Pi
 camera with the `bcm2835_v4l2` driver). Go is not needed on the Pi; the binary is cross-compiled.
@@ -57,7 +57,7 @@ Settings (environment variables):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PI_SSH` | `zebul@192.168.0.213` | ssh destination of the Pi |
+| `PI_SSH` | `rpi1-ssh` | ssh destination of the Pi |
 | `PI_DIR` | `tmp` | directory on the Pi (relative to the home directory) |
 | `PI_TARGET` | `pi` | `pi` for 32-bit Raspberry Pi OS (ARMv6, works on every Pi), `pi64` for 64-bit |
 | `PORT` | `8080` | signaling server port |
@@ -92,6 +92,24 @@ Connect. Allow it, or the app cannot reach the LAN. On a real iPhone, iOS asks f
 access on the first connection; running on a device needs `TEAM_ID` in
 `pi-viewer/iosApp/Configuration/Config.xcconfig`.
 
+## Install as Raspberry Pi services
+
+For a persistent installation that starts at boot, install both Go applications as systemd services on the reference Raspberry Pi:
+
+```sh
+PI_SSH=rpi1-ssh ./scripts/install-services.sh
+```
+
+The installer runs tests, cross-compiles for ARMv6 by default, installs the binaries under `/opt/pi-stream/bin`, configures the signaling server on port 8080, configures the streamer to use the colocated signaling server, and enables both services. For 64-bit Raspberry Pi OS use `PI_TARGET=pi64`. Set `ROOM`, `PORT`, `VIDEO_DEVICE` or `STREAMER_ARGS` before invoking the installer to customize the deployment. Remote passwordless `sudo` is required.
+
+Service documentation and operational details are in [pi-signaling-server/docs/SERVICE_ARCHITECTURE.md](pi-signaling-server/docs/SERVICE_ARCHITECTURE.md) and [pi-streamer/docs/SERVICE_ARCHITECTURE.md](pi-streamer/docs/SERVICE_ARCHITECTURE.md).
+
+```sh
+ssh rpi1-ssh 'sudo systemctl status pi-signaling-server pi-streamer'
+ssh rpi1-ssh 'sudo journalctl -u pi-signaling-server -u pi-streamer -f'
+PI_SSH=rpi1-ssh ./scripts/uninstall-services.sh
+```
+
 ## Running the servers manually
 
 ```sh
@@ -100,9 +118,9 @@ cd pi-signaling-server && make test build && ./pi-signaling-server -addr :8080
 
 # pi-streamer: build, copy, start on the Pi (stop the old process before copying)
 cd pi-streamer && make test pi
-ssh zebul@192.168.0.213 'pkill -x pi-streamer; sleep 1'
-scp pi-streamer zebul@192.168.0.213:tmp/pi-streamer
-ssh zebul@192.168.0.213 'cd tmp; nohup ./pi-streamer -signal-addr "ws://<this-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
+ssh rpi1-ssh 'pkill -x pi-streamer; sleep 1'
+scp pi-streamer rpi1-ssh:tmp/pi-streamer
+ssh rpi1-ssh 'cd tmp; nohup ./pi-streamer -signal-addr "ws://<this-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
 ```
 
 Use `pkill -x pi-streamer`, not `pkill -f`, over ssh: `-f` also matches the ssh shell itself.
