@@ -1,0 +1,15 @@
+{
+  "originHash" : "f3a1131d7301b90b4866844d1c16880c88acebd27470208fd8b7c0eb02256736",
+  "pins" : [
+    {
+      "identity" : "specs",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/webrtc-sdk/Specs.git",
+      "state" : {
+        "revision" : "bc65516f72c074fd610aef6df603bc997fcf3785",
+        "version" : "150.7871.10"
+      }
+    }
+  ],
+  "version" : 3
+}

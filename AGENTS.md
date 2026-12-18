@@ -49,6 +49,8 @@ Audio is a future capability. It is not required in the current MVP.
 
 A Kotlin Multiplatform application for receiving and presenting streams.
 
+"Camera preview" and "live video" in this document always mean the **remote live stream from the Linux device's camera** (for example the Raspberry Pi camera), received over WebRTC from `pi-streamer`. The viewer never uses the phone's or computer's own camera or microphone, never captures or sends local media, and must not request camera or microphone permissions.
+
 Required targets:
 - Android.
 - iOS.
@@ -75,7 +77,7 @@ Deliver a working end-to-end system in which:
 5. `pi-viewer` runs in a browser as a Kotlin/Wasm application.
 6. Each viewer joins the configured signaling room.
 7. WebRTC SDP and ICE negotiation completes.
-8. Each viewer receives and displays live video.
+8. Each viewer receives and displays the live video from the Linux device's camera (receive-only, never the viewer device's own camera).
 9. Users can disconnect cleanly and reconnect.
 10. Connection failures and relevant errors are visible.
 
@@ -91,7 +93,7 @@ Do not create additional milestones or turn implementation tasks into separate m
 
 - One Linux streaming device.
 - One active viewer at a time.
-- Live video only.
+- Live video only, received from the Linux device's camera. The viewer is receive-only.
 - Android application.
 - iOS application.
 - Browser application compiled to WebAssembly.
@@ -107,6 +109,7 @@ Do not create additional milestones or turn implementation tasks into separate m
 Do not implement these features in the current milestone:
 
 - Audio capture or playback.
+- Capturing, previewing or sending the viewer device's own camera or microphone.
 - Multiple simultaneous viewers.
 - Multiple stream management.
 - User accounts.
@@ -165,11 +168,13 @@ If a particular UI component cannot be shared, isolate the platform-specific imp
 
 Use platform-native WebRTC implementations behind a shared Kotlin abstraction.
 
+Use prebuilt binary distributions of Google's libwebrtc. **Do not build WebRTC from source.** Google no longer publishes official mobile binaries (`org.webrtc:google-webrtc` and the `GoogleWebRTC` pod are abandoned), so use the maintained community builds listed below. They are built from Google's libwebrtc and expose its standard API (`org.webrtc.*` on Android, `RTC*` Objective-C classes on iOS).
+
 Preferred implementation strategy:
 
 #### Android
 
-Use Google's native WebRTC Android SDK.
+Use `io.github.webrtc-sdk:android` from Maven Central (a build of Google's libwebrtc, `org.webrtc` API). Pin the version in the Gradle version catalog.
 
 Responsibilities:
 - Create and manage peer connections.
@@ -180,16 +185,24 @@ Responsibilities:
 
 #### iOS
 
-Use Google's native WebRTC iOS framework.
+Use the prebuilt WebRTC `xcframework` from `webrtc-sdk/Specs` (Swift Package, Google's libwebrtc, Objective-C `RTC*` API). Use the same version as the Android library (`io.github.webrtc-sdk:android`), so both platforms run the same libwebrtc build. CocoaPods is not used.
 
 Responsibilities:
 - Create and manage peer connections.
 - Handle SDP offers and answers.
 - Handle ICE candidates.
 - Receive remote video tracks.
-- Render remote video using the native WebRTC renderer.
+- Render remote video using the native WebRTC renderer (`RTCMTLVideoView`).
 
-Verify the current supported distribution and integration method for the iOS framework. Keep framework integration isolated from common Kotlin code.
+**Decided integration approach (option B): Kotlin implementation via Kotlin's SwiftPM import.**
+
+- The iOS WebRTC client is written in Kotlin in `iosMain` and calls the WebRTC Objective-C API through cinterop. It mirrors the Android implementation in `androidMain`.
+- The package is declared in Gradle with `kotlin { swiftPMDependencies { swiftPackage(url = "https://github.com/webrtc-sdk/Specs.git", version = ..., products = listOf("WebRTC")) } }`. The version comes from the version catalog, which is the single place where WebRTC versions are pinned.
+- The Xcode project builds the Kotlin framework with the standard `embedAndSignAppleFrameworkForXcode` build phase. The Kotlin-generated SwiftPM linkage package is added to the Xcode project once with `./gradlew :shared:integrateLinkagePackage` (with `XCODEPROJ_PATH` pointing at the Xcode project). The result is committed. Do not add WebRTC to the Xcode project by hand.
+- SwiftPM import is experimental in Kotlin 2.5. If it blocks the milestone, switch to option C: a Gradle task downloads and verifies the pinned `xcframework`, a `.def` file configures cinterop, and the Xcode project embeds the same framework. Option C must not change the Kotlin WebRTC code.
+- Option A (Swift implementation) was rejected because it would duplicate the WebRTC logic in two languages and force callback-only interfaces.
+
+Keep framework integration isolated from common Kotlin code.
 
 #### WebAssembly
 
@@ -414,6 +427,16 @@ Remember:
 - A browser viewer must be served from a suitable origin for the required browser APIs.
 - Production browser deployments generally require HTTPS for secure-context features.
 
+Fixed development settings:
+- **Ports:** `pi-signaling-server` listens on `:8080`. The Wasm browser development server runs on `:8081`, so that both can run on the same machine. Do not use `:8080` for any viewer development server.
+- **Signaling URL:** plain `ws://<host>:8080/join?room=<room>`. TLS (`wss://`) is not used in the MVP.
+- **Android emulator:** the host machine is `10.0.2.2`, so use `ws://10.0.2.2:8080`. Media still flows directly between the emulator and the Pi through the emulator's NAT.
+- **Android cleartext:** allow cleartext `ws://` only in the debug build, through a debug-only `network_security_config.xml` (debug source set or manifest placeholder). Release builds keep cleartext disabled. Required permissions: `INTERNET`, `ACCESS_NETWORK_STATE` and `ACCESS_LOCAL_NETWORK`. Android 17 (API 37) blocks LAN sockets (signaling and WebRTC) for apps targeting it until the runtime permission `ACCESS_LOCAL_NETWORK` ("Nearby devices") is granted; the viewer requests it when the user taps Connect. Do not request `CAMERA` or `RECORD_AUDIO`.
+- **iOS simulator:** the simulator shares the Mac's network, so `localhost` reaches a signaling server running on the Mac.
+- **iOS deployment target:** 18.5 (Xcode project and `swiftPMDependencies.iosMinimumDeploymentTarget`). Compose Multiplatform's bundled ICU object is built for iOS 18.5, and a lower target produces a linker warning.
+- **iOS Info.plist:** add `NSLocalNetworkUsageDescription`, which is required for the local network permission prompt and LAN ICE connectivity. Plain `ws://` to IP addresses needs no App Transport Security exception. Add a narrow ATS exception only if a hostname is used. Do not add `NSCameraUsageDescription` or `NSMicrophoneUsageDescription`.
+- **ICE:** use the Google STUN server (`stun:stun.l.google.com:19302`), matching `pi-streamer`. Do not use TURN.
+
 ## 10. Repository and Code Organization
 
 The project may contain separate application directories or repositories.
@@ -547,6 +570,7 @@ Verify:
 
 At least one real iOS device should be used for end-to-end validation when available. Simulator success alone is not sufficient evidence of real-device behavior.
 
+Current decision: test iOS on the **iOS Simulator only** for now. Real-device testing (which needs a connected iPhone and an Apple Development Team for signing) is deferred. Report the iOS real-device criteria as unverified until that test is done.
 ### WebAssembly
 
 Verify:
@@ -674,6 +698,7 @@ This repository is for a signaling server and a video-streaming application that
 
 - `pi-streamer/`: primary Go video sender. Reads hardware-encoded H.264 straight from a V4L2 camera (no ffmpeg) and publishes it via WebRTC (pion v3). Includes the browser receiver pages. See its README for flags.
 - `pi-signaling-server/`: Go WebSocket signaling server. Relays signaling messages between peers in a room (`/join?room=...`). Has Go tests.
+- `pi-viewer/`: Kotlin Multiplatform viewer (Android, iOS, wasmJs browser) with shared Compose UI. See `pi-viewer/README.md` for build, run, configuration and test instructions.
 
 Each Go project is its own module. Run Go commands from the relevant directory rather than assuming a root Go module.
 
@@ -686,16 +711,18 @@ Each Go project is its own module. Run Go commands from the relevant directory r
 - `pi-streamer/signaling.go`: WebSocket client and the `SignalMessage` envelope.
 - `pi-streamer/index.html`: main browser viewer. `receiver-h264.html` is an alternative viewer with the same protocol.
 - `pi-signaling-server/main.go`: room routing. When a peer joins, the server sends `{"type":"join"}` to the other room members.
+- `pi-viewer/shared/src/commonMain/.../presentation/ViewerController.kt`: the viewer's protocol state machine (one signaling connection, a new peer per offer, candidate relay, media timeout diagnostic, stats polling). Covered by `commonTest` with fake signaling and WebRTC.
+- `pi-viewer/shared/src/{androidMain,iosMain,wasmJsMain}/.../webrtc/`: the platform `WebRtcEngine` implementations (`org.webrtc`, `RTC*` via cinterop, browser `RTCPeerConnection` via `js()` glue). `ui/VideoSurface.*.kt` are the native renderers.
 
 ## Signaling protocol
 
-Messages are `{"type", "data", "room"}`. The sender is always the offerer. It sends an `offer` when it connects to the signaling server, when it receives `join` (a viewer joined), and after a session fails or closes. Viewers must create a **new** `RTCPeerConnection` for every offer. `candidate` messages flow both ways and the sender queues them until the answer arrives. The sender handles one viewer at a time: a newly joining viewer replaces the current session. When changing the protocol, update the sender, the server and both receiver pages together.
+Messages are `{"type", "data", "room"}`. The sender is always the offerer. It sends an `offer` when it connects to the signaling server, when it receives `join` (a viewer joined), and after a session fails or closes. Viewers must create a **new** `RTCPeerConnection` for every offer. `candidate` messages flow both ways and the sender queues them until the answer arrives. The sender also holds its own local candidates until the offer has been sent: pion starts gathering in `SetLocalDescription`, and a candidate sent ahead of the offer was dropped by viewers (or applied to their previous connection), which left only the server-reflexive candidate and made LAN ICE fail. The sender handles one viewer at a time: a newly joining viewer replaces the current session. When changing the protocol, update the sender, the server and both receiver pages together.
 
 ## Hardware and test setup
 
 - **RP1** (the Raspberry Pi used for testing): `ssh zebul@192.168.0.213` (alias `rpi1-ssh` in `~/.zshrc` on the dev Mac). It is a Raspberry Pi Model B Rev 2: ARMv6, single core at 700 MHz, 364 MB RAM, Raspbian 32-bit, wired Ethernet. Build with `make pi` (GOARM=6). The camera is `/dev/video0` (`bcm2835_v4l2`/mmal), which has a hardware H.264 encoder. List its controls with `v4l2-ctl -d /dev/video0 -l`.
 - Another Pi exists as `rpi5-ssh` (`zebul@192.168.0.217`). It is not used by this project so far.
-- On RP1 the sender is installed at `~/tmp/pi-streamer`. `~/tmp/run.sh` holds the user's launch command; check its signaling address before relying on it. Run it in the background with logs, for example: `cd ~/tmp && nohup ./pi-streamer -signal-addr "ws://<dev-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &`.
+- On RP1 the sender is installed at `~/tmp/pi-streamer` (`make pi` produces `pi-streamer`; `pi-signaling-server`'s `make build` produces `pi-signaling-server`). An older binary named `play-from-disk2` (the sender's former name) may still be in `~/tmp`; it is obsolete. `~/tmp/run.sh` holds the user's launch command; check its signaling address before relying on it. Run it in the background with logs, for example: `cd ~/tmp && nohup ./pi-streamer -signal-addr "ws://<dev-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &`.
 - Stop it with `pkill -x pi-streamer`. Do **not** use `pkill -f pi-streamer` over ssh: it matches and kills the ssh shell itself.
 - The signaling server normally runs on the dev machine (`./pi-signaling-server -addr :8080`). The browser opens `pi-streamer/index.html` as a local file and connects to `localhost:8080`. The dev Mac may need Go installed (`brew install go`).
 - The camera's ISP outputs a bright last pixel column even in raw YUV. That is why `-crop-right` defaults to 2.
@@ -707,15 +734,17 @@ Keep Raspberry Pi and other Linux targets, mobile browser compatibility (Constra
 ## Network map (home LAN 192.168.0.0/24, DHCP, so IPs may change)
 
 - `192.168.0.213`: RP1 (sender, camera).
-- `192.168.0.138`: dev Mac (agent host) at the time of writing. Check with `ipconfig getifaddr en0` or `route get 192.168.0.213`, because the interface may be a USB/Thunderbolt Ethernet (`en9`) rather than `en0`.
-- `192.168.0.173`: the user's other machine. `~/tmp/run.sh` on RP1 points its signaling address there, and the user may be ssh'd into RP1 from it at the same time as you.
+- Dev Mac (agent host): was `192.168.0.138`, and `192.168.0.173` on 2026-12-17. Always check with `route get 192.168.0.213 | awk '/interface/{print $2}' | xargs ipconfig getifaddr`, because the interface may be a USB/Thunderbolt Ethernet (`en9`) rather than `en0`.
+- `192.168.0.173`: also used to be the user's other machine. `~/tmp/run.sh` on RP1 points its signaling address there, and the user may be ssh'd into RP1 from another machine at the same time as you.
 - `192.168.0.174`: the hardcoded default of `-signal-addr`. It is probably stale, so always pass `-signal-addr` explicitly.
 
 ## Runbook (dev Mac -> RP1 -> Chrome)
 
+`./run-servers.sh` (repository root, see `README.md`) automates steps 1 and 2: it builds and tests both Go programs, starts pi-signaling-server (log `.run/pi-signaling-server.log`), deploys and starts pi-streamer on RP1 with this machine's detected LAN address, and follows both logs (Ctrl+C stops both). Use `--detach`, `status` and `stop` for background use. The manual steps:
+
 ```sh
 # 1. Signaling server on the dev Mac
-cd pi-signaling-server && go test ./... && go build -o pi-signaling-server . \
+cd pi-signaling-server && make test && make build \
   && (nohup ./pi-signaling-server -addr :8080 > /tmp/signaling.log 2>&1 &)
 
 # 2. Build, deploy and run the sender on RP1
@@ -725,14 +754,25 @@ scp pi-streamer zebul@192.168.0.213:tmp/pi-streamer
 ssh zebul@192.168.0.213 'cd tmp; nohup ./pi-streamer -signal-addr "ws://<mac-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
 ssh zebul@192.168.0.213 'tail -f tmp/pfd2.log'   # expect "camera: 30.0 fps ... 0 dropped" every 10 s
 
-# 3. Viewer: open pi-streamer/index.html (file://) and click Connect (server localhost:8080)
+# 3. Viewer: open pi-streamer/index.html (file://) and click Connect (server localhost:8080),
+#    or run pi-viewer (see pi-viewer/README.md):
+cd pi-viewer && ./gradlew :androidApp:installDebug                 # emulator: server ws://10.0.2.2:8080
+cd pi-viewer && ./gradlew :webApp:wasmJsBrowserDevelopmentRun       # http://localhost:8081
+# iOS: open pi-viewer/iosApp/iosApp.xcodeproj, run on a simulator (server ws://localhost:8080)
 ```
+
+- Only one viewer per room. pi-signaling-server broadcasts offers to every room member, so a second viewer (for example an app left running on the emulator or simulator) answers too and the viewers take the stream from each other. Stop other viewers before an E2E check (`adb shell am force-stop com.pistream.viewer`, `xcrun simctl terminate <udid> com.pistream.viewer`). The sender logs `set answer: InvalidModificationError` when this happens.
+- The wasm dev server (`wasmJsBrowserDevelopmentRun`) is not continuous: restart it after code changes, or use `-t`.
 
 - Kill the old process **before** `scp`. Overwriting a running binary fails with "text file busy" or leaves the old process running.
 - Redirect stdin from `/dev/null` and run with `nohup`, otherwise the ssh command hangs or the process dies with the session.
 - Binaries (`pi-streamer`, `pi-signaling-server`) are git-ignored. Do not commit them.
 - Healthy Chrome stats (`inbound-rtp`, kind video): `framesDecoded` grows by about 30/s, `keyFramesDecoded` grows by about 1/s, `packetsLost=0`, `pliCount` stays low, `jitterBufferDelay/jitterBufferEmittedCount` is about 20-40 ms, and the video is 638x480 (640 minus the 2 px crop).
-- The E2E Playwright scripts used so far lived in `/tmp` and are gone. Recreate them with `npm i playwright` and `chromium.launch({ channel: 'chrome', headless: false })` (uses the installed Google Chrome). In the page, `pc` is a top-level `let`, so `page.evaluate(() => pc.getStats())` works.
+- The E2E Playwright scripts used so far lived in `/tmp` and are gone. Recreate them with `npm i playwright` and `chromium.launch({ channel: 'chrome', headless: false })` (uses the installed Google Chrome). In `index.html`, `pc` is a top-level `let`, so `page.evaluate(() => pc.getStats())` works.
+- pi-viewer E2E driving:
+  - Browser (Compose canvas): locate buttons with `page.getByRole('button', { name: 'Connect', exact: true })`, but click with `page.mouse.click` at its bounding box center (the canvas intercepts pointer events). Poll `document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames` (+30/s).
+  - Android emulator: `adb shell input tap <x> <y>`, read the UI (including the stats line "638 × 480 · 30 fps · 0 packets lost") with `adb exec-out uiautomator dump /dev/tty`. Rotate with `adb shell settings put system user_rotation 1`.
+  - iOS Simulator: there is no Simulator.app GUI with Xcode 27 here, and `simctl` cannot tap. Use the AXe CLI release binary (`https://github.com/cameroncooke/AXe/releases`, unpack to `/tmp/axe`; Homebrew is Nix-managed and refuses untrusted taps): `axe tap --label Connect --udid <udid>`, `axe describe-ui --udid <udid>`. Screenshots: `xcrun simctl io <udid> screenshot out.png`.
 
 ## Pitfalls learned the hard way (do not regress)
 
@@ -752,6 +792,9 @@ ssh zebul@192.168.0.213 'tail -f tmp/pfd2.log'   # expect "camera: 30.0 fps ... 
   - `RegisterDefaultInterceptors` is required for NACK retransmission and RTCP sender reports.
   - RTCP must be read from the `RTPSender` (`ReadRTCP`), both for interceptors and to see PLI/FIR.
 - WebRTC flow:
+  - Send local ICE candidates only after the offer (see Signaling protocol).
+  - Android `SurfaceViewRenderer` inside Compose stretches to the exact size it is given; `SCALE_ASPECT_FIT` alone does not letterbox. Size it from `onFrameResolutionChanged` (see `VideoSurface.android.kt`).
+  - HTML elements embedded with `HtmlElementView` are drawn above the Compose canvas, so `Modifier.clip` does not apply (use CSS `border-radius`) and Compose content cannot overlay them.
   - A browser that already has a remote description cannot apply a new offer from a restarted sender, so it needs a fresh `RTCPeerConnection`.
   - Do not pre-add `recvonly` transceivers on the answerer. They are not matched to the offer's m-lines.
 - Pi camera image: the ISP produces a white last column at every resolution (1-2 px). It is fixed by SPS cropping, not by changing the format. Verify a rewritten stream with `ffprobe -f h264`.
@@ -772,9 +815,11 @@ ffmpeg/ffprobe are available on the dev Mac and on RP1. `python3` is available o
 
 ## Known open items
 
-- Only one viewer at a time: each `join` replaces the current session. Multi-viewer support would need one session per viewer and per-viewer addressing in pi-signaling-server, which currently broadcasts to the whole room.
+- Only one viewer at a time: each `join` replaces the current session. Multi-viewer support would need one session per viewer and per-viewer addressing in pi-signaling-server, which currently broadcasts to the whole room. With two viewers in a room, both answer every offer; pi-viewer shows a "No media after 15 s" diagnostic in that case.
+- The `join` message does not say who joined (pi-streamer reconnecting or another viewer), so viewers cannot tell the two apart.
 - pi-signaling-server does not notify the sender when a viewer leaves. The sender notices through ICE failure after about 30 s, or through the next `join`.
 - Chrome still reports a rare short hitch (`freezeCount` about 1 per 1-2 min, about 200 ms) caused by scheduling jitter on the single-core Pi. Video never stalls.
 - `receiver-h264.html` registers its video element listeners inside `createPeerConnection`, so they duplicate on every offer (cosmetic log noise only). `index.html` registers them once.
-- The README's default `-signal-addr` IP (`.174`) and `~/tmp/run.sh` (`.173`) do not point to the dev Mac. Pass the address explicitly.
+- The README's default `-signal-addr` IP (`.174`) is stale and `~/tmp/run.sh` (`.173`) may not point to the dev Mac. Pass the address explicitly.
+- pi-viewer: iOS has only been tested on the simulator (portrait), and Android only on the emulator. No automatic reconnect after the signaling connection is lost.
 - `pi-streamer/go.mod` declares `go 1.26.1`. The Mac has Homebrew Go (1.27 at the time of writing), and there is no Go on RP1: always cross-compile.

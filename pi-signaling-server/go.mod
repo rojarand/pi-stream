@@ -1,4 +1,4 @@
-module signaling-server
+module pi-signaling-server
 
 go 1.21
 

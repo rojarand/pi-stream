@@ -1,4 +1,4 @@
-# Play From Disk 2
+# pi-streamer
 
 Streams live video from a Linux V4L2 camera with a hardware H.264 encoder
 (for example the Raspberry Pi camera on `/dev/video0`) to browsers via WebRTC.
@@ -26,15 +26,17 @@ Streams live video from a Linux V4L2 camera with a hardware H.264 encoder
 1. Start the signaling server on a machine reachable by both the sender and
    the viewer:
    ```
-   cd ../signaling-server && go build -o signaling-server . && ./signaling-server -addr :8080
+   cd ../pi-signaling-server && make build && ./pi-signaling-server -addr :8080
    ```
 2. Build and copy the sender to the Pi (`make pi` for ARMv6, e.g. Pi 1/Zero;
    `make pi64` for 64-bit OS), then run it there:
    ```
-   ./play-from-disk2 -signal-addr "ws://<signaling-host>:8080/join?room=default"
+   ./pi-streamer -signal-addr "ws://<signaling-host>:8080/join?room=default"
    ```
 3. Open `index.html` in a browser, set the server to `<signaling-host>:8080`
    and click Connect. Start order does not matter.
+   The Android, iOS and Kotlin/Wasm browser viewer is in `../pi-viewer`
+   (see its README). Use one viewer per room at a time.
 
 ### Command line options
 
@@ -56,6 +58,6 @@ frame gap, queue depth, dropped frames).
 
 ```
 make test   # unit tests (run on any OS)
-make pi     # linux/arm GOARM=6 binary ./play-from-disk2
-make pi64   # linux/arm64 binary ./play-from-disk2-arm64
+make pi     # linux/arm GOARM=6 binary ./pi-streamer
+make pi64   # linux/arm64 binary ./pi-streamer-arm64
 ```

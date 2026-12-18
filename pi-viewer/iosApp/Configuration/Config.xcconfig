@@ -1,0 +1,9 @@
+// Set TEAM_ID to your Apple Development Team ID to run on a real device.
+// The iOS Simulator does not need it.
+TEAM_ID=
+
+PRODUCT_NAME=PiViewer
+PRODUCT_BUNDLE_IDENTIFIER=com.pistream.viewer$(TEAM_ID)
+
+CURRENT_PROJECT_VERSION=1
+MARKETING_VERSION=1.0

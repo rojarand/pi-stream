@@ -1,4 +1,4 @@
-module play-from-disk2
+module pi-streamer
 
 go 1.26.1
 

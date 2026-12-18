@@ -50,6 +50,11 @@ type Session struct {
 	mu                sync.Mutex
 	remoteSet         bool
 	pendingCandidates []webrtc.ICECandidateInit
+	// Local candidates gathered before the offer was sent. Viewers create
+	// their peer connection from the offer, so a candidate sent ahead of it
+	// would be dropped (or applied to the viewer's previous connection).
+	offerSent    bool
+	pendingLocal []webrtc.ICECandidateInit
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -102,9 +107,15 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 		if c == nil {
 			return
 		}
-		if err := sig.Send("candidate", c.ToJSON()); err != nil {
-			log.Printf("[session %d] send candidate: %v", id, err)
+		init := c.ToJSON()
+		s.mu.Lock()
+		if !s.offerSent {
+			s.pendingLocal = append(s.pendingLocal, init)
+			s.mu.Unlock()
+			return
 		}
+		s.mu.Unlock()
+		s.sendCandidate(sig, init)
 	})
 
 	offer, err := pc.CreateOffer(nil)
@@ -120,8 +131,22 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 		s.Close()
 		return nil, err
 	}
+	s.mu.Lock()
+	s.offerSent = true
+	early := s.pendingLocal
+	s.pendingLocal = nil
+	s.mu.Unlock()
+	for _, c := range early {
+		s.sendCandidate(sig, c)
+	}
 	log.Printf("[session %d] offer sent, waiting for viewer", id)
 	return s, nil
+}
+
+func (s *Session) sendCandidate(sig *SignalingClient, c webrtc.ICECandidateInit) {
+	if err := sig.Send("candidate", c); err != nil {
+		log.Printf("[session %d] send candidate: %v", s.id, err)
+	}
 }
 
 // readRTCP drains RTCP (required for interceptors such as NACK to work) and

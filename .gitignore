@@ -45,3 +45,5 @@ _debug/
 # Environment specific files
 .env
 config.local
+# run-servers.sh state and logs
+.run/

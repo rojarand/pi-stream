@@ -1,7 +1,7 @@
-// play-from-disk2 streams hardware-encoded H.264 from a V4L2 camera (for
+// pi-streamer streams hardware-encoded H.264 from a V4L2 camera (for
 // example the Raspberry Pi camera on /dev/video0) to a browser via WebRTC.
 // It is the offerer; the browser page (index.html) answers. Both meet in a
-// room on signaling-server.
+// room on pi-signaling-server.
 package main
 
 import (

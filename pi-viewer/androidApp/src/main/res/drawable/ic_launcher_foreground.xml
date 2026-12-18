@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Video camera glyph on the 108dp adaptive icon canvas (safe zone 66dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF4FC3F7"
+        android:pathData="M34,40h28a4,4 0,0 1,4 4v20a4,4 0,0 1,-4 4h-28a4,4 0,0 1,-4 -4v-20a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#FF4FC3F7"
+        android:pathData="M68,49l10,-6v22l-10,-6z" />
+    <path
+        android:fillColor="#FF101418"
+        android:pathData="M43,47l12,7l-12,7z" />
+</vector>

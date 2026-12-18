@@ -1,4 +1,4 @@
-# Makefile for play-from-disk2
+# Makefile for pi-streamer
 .PHONY: build run test clean help pi pi64 x86_64
 
 # Dependencies
@@ -6,7 +6,7 @@ GO = go
 GOPATH ?= $(shell $(GO) env GOPATH)
 
 # Application
-APP_NAME = play-from-disk2
+APP_NAME = pi-streamer
 BINARY_NAME = $(APP_NAME)
 
 # Directories
@@ -19,7 +19,7 @@ GOARCH ?= arm
 GOARM ?= 6
 
 help:
-	@echo 'Management commands for play-from-disk2:'
+	@echo 'Management commands for pi-streamer:'
 	@echo ''
 	@echo '  build    - Compile the application for current platform'
 	@echo '  run      - Run the application (streams from /dev/video0 by default)'

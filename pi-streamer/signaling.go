@@ -9,7 +9,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// SignalMessage is the JSON envelope relayed by signaling-server.
+// SignalMessage is the JSON envelope relayed by pi-signaling-server.
 //
 // Types used by this sender:
 //   - "offer"     sender -> viewer, Data is an RTCSessionDescription
@@ -22,7 +22,7 @@ type SignalMessage struct {
 	Room string          `json:"room,omitempty"`
 }
 
-// SignalingClient is a WebSocket connection to signaling-server.
+// SignalingClient is a WebSocket connection to pi-signaling-server.
 type SignalingClient struct {
 	conn     *websocket.Conn
 	room     string

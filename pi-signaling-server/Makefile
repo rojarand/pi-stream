@@ -1,14 +1,28 @@
-# Build for current platform
-go build -o signaling-server
+# Makefile for pi-signaling-server
+.PHONY: build run test race arm64 armv7 clean
 
-# Build for ARM64 (e.g., Raspberry Pi, Apple Silicon, ARM servers)
-GOOS=linux GOARCH=arm64 go build -o signaling-server-arm64
+BINARY_NAME = pi-signaling-server
+ADDR ?= :8080
 
-# Build for ARMv7 (e.g., Raspberry Pi 3, older ARM devices)
-GOOS=linux GOARCH=arm GOARM=7 go build -o signaling-server-armv7
+build:
+	go build -o $(BINARY_NAME) .
 
-# Run tests
-go test -v
+run: build
+	./$(BINARY_NAME) -addr $(ADDR)
 
-# Run tests with race detector
-go test -race -v
+test:
+	go test -v ./...
+
+race:
+	go test -race -v ./...
+
+# Linux ARM64 (e.g. Raspberry Pi 4/5 64-bit, ARM servers)
+arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o $(BINARY_NAME)-arm64 .
+
+# Linux ARMv7 (e.g. Raspberry Pi 2/3 32-bit)
+armv7:
+	GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o $(BINARY_NAME)-armv7 .
+
+clean:
+	rm -f $(BINARY_NAME) $(BINARY_NAME)-arm64 $(BINARY_NAME)-armv7
