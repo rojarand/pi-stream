@@ -1,48 +1,36 @@
-# Service architecture
+# pi-streamer service
 
-`pi-streamer` runs as `pi-streamer.service`, a systemd-managed producer of live H.264 media from the Raspberry Pi V4L2 camera. It is an offerer in the WebRTC session and sends media directly to the viewer. The colocated signaling service is used only for SDP and ICE exchange.
+Application-level operations of `pi-streamer`. Responsibilities, pairing, the session and capture
+model and the measured limits are defined in
+[docs/TECHNICAL_SPECIFICATION.md](../../docs/TECHNICAL_SPECIFICATION.md) (sections 3.3, 6.2, 6.4,
+8.3 and 10); this file does not repeat them.
 
 ## Runtime contract
 
 - Binary: `/opt/pi-stream/bin/pi-streamer`
-- Configuration: `/etc/pi-stream/streamer.env`
-- Camera: `/dev/video0` by default
-- Signaling: `ws://127.0.0.1:8080/join?room=default` by default
-- Logs: systemd journal (`journalctl -u pi-streamer`)
-- Startup: after `network-online.target` and `pi-signaling-server.service`
-- Failure handling: systemd restarts it after three seconds
-- Permissions: runs as the installing SSH user with supplementary `video` group access; it does not request camera or microphone access from viewers
-
-The camera is opened and V4L2 streaming starts only after a viewer join notification is received. When the session ends or signaling disconnects, the camera is stopped and its device is released. While no viewer is connected, no camera device is open and no capture goroutine is active. During an active session the process drains the V4L2 capture queue and keeps a bounded frame queue, so viewers receive current video rather than stale frames. Hardware H.264 encoding and WebRTC behavior remain in the Go application; systemd only provides lifecycle, startup ordering and restart behavior.
-
-## Installation and configuration
-
-The repository-level installer builds for the target Pi and installs both services:
-
-```sh
-PI_SSH=rpi1-ssh ./scripts/install-services.sh
-```
-
-Common installation overrides:
-
-```sh
-PI_TARGET=pi64 ROOM=garden VIDEO_DEVICE=/dev/video0 \
-  STREAMER_ARGS='-width 1280 -height 720 -bitrate 2500000' \
-  ./scripts/install-services.sh
-```
-
-`STREAMER_ARGS` is written to `/etc/pi-stream/streamer.env`. To change settings after installation, edit that file and restart:
-
-```sh
-ssh rpi1-ssh 'sudoedit /etc/pi-stream/streamer.env && sudo systemctl restart pi-streamer'
-```
+- Unit: `pi-streamer.service`, user in group `video`
+- Configuration: `/etc/pi-stream/streamer.env` (`PI_STREAM_ACCOUNT_URL`, `PI_STREAM_ARGS`)
+- Machine credential: `/var/lib/pi-stream/machine.json` (mode 0600), written by `pi-streamer pair`.
+  Until it exists the service waits and logs how to pair.
+- Account server: `http://127.0.0.1:8090`; the signaling URL and ICE servers come from it
+- Cameras: discovered automatically (V4L2 capture devices with H.264 output); `/dev/video*` is
+  rescanned every 10 s while connected
+- Logs: `journalctl -u pi-streamer`; while a camera is open a `camera /dev/videoN: ... fps ...
+  dropped ... sessions` line appears every 10 s
 
 ## Operations
 
 ```sh
-ssh rpi1-ssh 'sudo systemctl status pi-streamer'
-ssh rpi1-ssh 'sudo journalctl -u pi-streamer -f'
-ssh rpi1-ssh 'sudo systemctl restart pi-streamer'
+pi-streamer/scripts/install-service.sh            # test, build, install/upgrade and restart
+pi-streamer/scripts/pair.sh XXXX-XXXX [name]      # pair with the account that created the code
+pi-streamer/scripts/pair.sh XXXX-XXXX name -force # pair again after the machine was removed
+pi-streamer/scripts/uninstall-service.sh          # remove the service (keeps the credential)
+ssh <pi> 'sudo journalctl -u pi-streamer -f'
 ```
 
-The camera must expose H.264 through V4L2 and the service account must be able to read it. Verify with `v4l2-ctl -d /dev/video0 --list-formats-ext`. The installer does not modify camera drivers, firewall rules or WebRTC transport security.
+Installer settings: `MAX_SESSIONS` (default 2 for `PI_TARGET=pi`, 4 for `pi64`) and
+`STREAMER_ARGS` for other flags, for example `STREAMER_ARGS='-width 1280 -height 720 -bitrate
+2500000'`. To change them later, edit `/etc/pi-stream/streamer.env` and restart the service.
+
+The camera device must expose H.264 through V4L2 (`v4l2-ctl -d /dev/video0 --list-formats-ext`).
+The installer does not modify camera drivers, firewall rules or WebRTC transport security.

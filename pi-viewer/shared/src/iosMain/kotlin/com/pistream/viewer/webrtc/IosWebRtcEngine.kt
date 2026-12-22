@@ -50,13 +50,13 @@ class IosWebRtcEngine : WebRtcEngine {
         )
     }
 
-    override fun createPeerSession(iceServers: List<String>): PeerSession = IosPeerSession(factory, iceServers)
+    override fun createPeerSession(iceServers: List<IceServer>): PeerSession = IosPeerSession(factory, iceServers)
 }
 
 /** Remote video track rendered by `RTCMTLVideoView`. */
 class IosRemoteVideoTrack internal constructor(internal val track: RTCVideoTrack) : RemoteVideoTrack
 
-private class IosPeerSession(factory: RTCPeerConnectionFactory, iceServers: List<String>) : PeerSession {
+private class IosPeerSession(factory: RTCPeerConnectionFactory, iceServers: List<IceServer>) : PeerSession {
 
     private val eventChannel = Channel<PeerEvent>(Channel.UNLIMITED)
     override val events: Flow<PeerEvent> = eventChannel.receiveAsFlow()
@@ -67,7 +67,9 @@ private class IosPeerSession(factory: RTCPeerConnectionFactory, iceServers: List
 
     private val peerConnection: RTCPeerConnection = run {
         val configuration = RTCConfiguration().apply {
-            this.iceServers = listOf(RTCIceServer(uRLStrings = iceServers))
+            this.iceServers = iceServers.map { server ->
+                RTCIceServer(uRLStrings = server.urls, username = server.username, credential = server.credential)
+            }
             sdpSemantics = RTCSdpSemantics.RTCSdpSemanticsUnifiedPlan
         }
         factory.peerConnectionWithConfiguration(

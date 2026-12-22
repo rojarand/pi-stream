@@ -3,6 +3,7 @@ package com.pistream.viewer.webrtc
 import com.pistream.viewer.signaling.IceCandidate
 import com.pistream.viewer.signaling.SessionDescription
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
 
 /**
  * Platform WebRTC stack: Google's libwebrtc on Android and iOS, the browser's RTCPeerConnection on
@@ -10,8 +11,16 @@ import kotlinx.coroutines.flow.Flow
  */
 interface WebRtcEngine {
     /** Creates a receive-only peer connection. A new one is needed for every offer. */
-    fun createPeerSession(iceServers: List<String>): PeerSession
+    fun createPeerSession(iceServers: List<IceServer>): PeerSession
 }
+
+/** `RTCIceServer`: STUN, or TURN with time-limited credentials from pi-account-server. */
+@Serializable
+data class IceServer(
+    val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null,
+)
 
 /** One viewer-side peer connection, answering a single offer from pi-streamer. */
 interface PeerSession {
@@ -50,4 +59,5 @@ data class InboundVideoStats(
     val freezeCount: Long? = null,
 )
 
-const val DEFAULT_STUN_SERVER = "stun:stun.l.google.com:19302"
+/** Used when the account server sends no ICE servers. */
+val DEFAULT_ICE_SERVERS: List<IceServer> = listOf(IceServer(listOf("stun:stun.l.google.com:19302")))

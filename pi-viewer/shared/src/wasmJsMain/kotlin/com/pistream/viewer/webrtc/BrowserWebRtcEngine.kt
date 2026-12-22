@@ -17,7 +17,7 @@ import kotlin.js.Promise
 
 /** The browser's native `RTCPeerConnection`, accessed through Kotlin/Wasm JS interop. */
 class BrowserWebRtcEngine : WebRtcEngine {
-    override fun createPeerSession(iceServers: List<String>): PeerSession = BrowserPeerSession(iceServers)
+    override fun createPeerSession(iceServers: List<IceServer>): PeerSession = BrowserPeerSession(iceServers)
 }
 
 /** A received `MediaStream`, attached to an HTML `<video>` element by `VideoSurface`. */
@@ -29,14 +29,14 @@ external class RTCPeerConnection : JsAny {
 
 external class MediaStream : JsAny
 
-private class BrowserPeerSession(iceServers: List<String>) : PeerSession {
+private class BrowserPeerSession(iceServers: List<IceServer>) : PeerSession {
 
     private val eventChannel = Channel<PeerEvent>(Channel.UNLIMITED)
     override val events: Flow<PeerEvent> = eventChannel.receiveAsFlow()
     private var closed = false
 
     private val peerConnection: RTCPeerConnection =
-        newPeerConnection(SignalingJson.encodeToString(RtcConfiguration(listOf(RtcIceServer(iceServers)))))
+        newPeerConnection(SignalingJson.encodeToString(RtcConfiguration(iceServers)))
 
     init {
         setOnIceCandidate(peerConnection) { candidateJson ->
@@ -83,10 +83,7 @@ private class BrowserPeerSession(iceServers: List<String>) : PeerSession {
 }
 
 @Serializable
-private class RtcConfiguration(val iceServers: List<RtcIceServer>)
-
-@Serializable
-private class RtcIceServer(val urls: List<String>)
+private class RtcConfiguration(val iceServers: List<IceServer>)
 
 @Serializable
 private class BrowserInboundStats(

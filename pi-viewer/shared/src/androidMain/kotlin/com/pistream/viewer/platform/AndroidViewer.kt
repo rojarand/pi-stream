@@ -13,7 +13,5 @@ fun androidViewerDependencies(context: Context): ViewerDependencies {
             override fun load(key: String): String? = preferences.getString(key, null)
             override fun save(key: String, value: String) = preferences.edit().putString(key, value).apply()
         },
-        // The Android emulator reaches the host machine at 10.0.2.2.
-        defaultServerUrl = "ws://10.0.2.2:8080",
     )
 }

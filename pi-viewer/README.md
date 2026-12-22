@@ -1,8 +1,9 @@
 # pi-viewer
 
-Kotlin Multiplatform viewer for the live camera stream that `pi-streamer` publishes from a
-Raspberry Pi (or another Linux device) over WebRTC. It runs on **Android**, **iOS** and in the
-**browser** (Kotlin/Wasm).
+Kotlin Multiplatform viewer for the cameras of your machines: sign in, pair machines, see which
+are online, and watch the live stream that `pi-streamer` sends from a Raspberry Pi (or another
+Linux device) over WebRTC. It runs on **Android**, **iOS** and in the **browser** (Kotlin/Wasm).
+Its role in the system is described in `docs/TECHNICAL_SPECIFICATION.md` (section 3.4).
 
 "Camera preview" in this project always means the remote Pi camera stream. The viewer is
 receive-only: it never uses the phone's or computer's own camera or microphone.
@@ -11,13 +12,14 @@ receive-only: it never uses the phone's or computer's own camera or microphone.
 
 ```text
 pi-viewer/
-  shared/       KMP library: Compose UI, signaling, connection state machine, WebRTC abstraction
-    commonMain    ui/ (App, ViewerScreen), presentation/ (ViewerController, ViewerViewModel),
-                  signaling/ (protocol + Ktor WebSocket client), webrtc/ (interfaces), platform/
+  shared/       KMP library: Compose UI, account API, signaling, state machines, WebRTC abstraction
+    commonMain    ui/ (sign-in, machines and watch screens), presentation/ (AppViewModel,
+                  LiveConnection, StreamSession), auth/ (AuthManager), api/ (account REST client),
+                  signaling/ (v1 protocol + Ktor WebSocket client), webrtc/ (interfaces), platform/
     androidMain   Google libwebrtc (io.github.webrtc-sdk:android), SurfaceViewRenderer
     iosMain       Google libwebrtc (WebRTC.xcframework via Kotlin SwiftPM import), RTCMTLVideoView
     wasmJsMain    browser RTCPeerConnection via JS interop, HTML <video> element
-    commonTest    protocol and controller tests (run on every target)
+    commonTest    protocol, auth, signaling connection and stream tests (run on every target)
   androidApp/   Android application (MainActivity)
   iosApp/       Xcode project (SwiftUI shell hosting the Compose UI)
   webApp/       Kotlin/Wasm browser application
@@ -28,15 +30,19 @@ the iOS Swift package to the same libwebrtc build.
 
 ## How it works
 
-1. The viewer opens `ws://<server>/join?room=<room>` on `pi-signaling-server`.
-2. The server tells pi-streamer that a peer joined, and pi-streamer sends an **offer**.
-3. The viewer creates a **new** peer connection for every offer, answers, and trickles ICE
-   candidates both ways.
+1. The user signs in at `pi-account-server` (REST). The session survives app restarts (rotating
+   refresh token in the platform settings store).
+2. The viewer keeps one WebSocket connection to `pi-signaling-server` (protocol v1): it learns
+   which machines are online and reloads the machine list when cameras change. The connection
+   reconnects by itself.
+3. **Watch** asks the account server for a stream grant for that camera, then sends
+   `stream.start`. pi-streamer sends an **offer**; the viewer creates a new peer connection,
+   answers, and both sides trickle ICE candidates.
 4. Media flows directly from the Pi to the viewer (H.264 Constrained Baseline). The signaling
    server never relays media.
 
-If the media connection fails, pi-streamer sends a new offer and the viewer reconnects by itself.
-If the signaling connection is lost, the viewer shows the error. Tap Connect to try again.
+If the stream ends on the machine (for example because too many viewers watch), the viewer shows
+the reason.
 
 ## Prerequisites
 
@@ -45,7 +51,7 @@ If the signaling connection is lost, the viewer shows the error. Tap Connect to 
 - Xcode for iOS (tested with Xcode 27.1, iOS deployment target 18.5). The first build downloads `WebRTC.xcframework` (about 2 GB including
   all Apple platforms) through Swift Package Manager.
 - Google Chrome (or another browser with WebAssembly GC support) for the web app.
-- A running `pi-signaling-server` and `pi-streamer` (see the repository's `AGENTS.md` runbook).
+- The services installed on the Pi and the Pi paired with your account (repository `README.md`).
 
 ## Open in Android Studio
 
@@ -55,39 +61,34 @@ configurations.
 
 ## Configuration
 
-The server URL and room are entered in the app and remembered for the next launch. The server field
-accepts `host:port`, `ws://host:port` or `wss://host:port`. The app adds `/join?room=<room>`.
+The viewer uses a fixed account server, set at build time by the Gradle property
+`pistream.accountServer` in `gradle.properties` (currently RP1, `http://192.168.0.213:8090`). The
+build generates it into common code as `ViewerConfig.ACCOUNT_SERVER`. Override it for one build
+with `./gradlew ... -Ppistream.accountServer=http://<host>:8090`; for iOS, change
+`gradle.properties`, because Xcode runs Gradle itself. The account server hands out the signaling
+address and the ICE servers; there are no server or room fields in the app.
 
-| Target | Default server | Notes |
-| --- | --- | --- |
-| Android emulator | `ws://10.0.2.2:8080` | `10.0.2.2` is the host machine as seen from the emulator. |
-| Android device | enter `ws://<computer-LAN-IP>:8080` | Same LAN as the Pi. |
-| iOS Simulator | `ws://localhost:8080` | The simulator shares the Mac's network. |
-| iOS device | enter `ws://<computer-LAN-IP>:8080` | Needs `TEAM_ID` (see below). |
-| Browser | `ws://<page host>:8080` | Uses the host that served the page. |
-
-ICE uses the Google STUN server (`stun:stun.l.google.com:19302`), like pi-streamer. There is no
-TURN server: the viewer and the Pi are expected to be on the same LAN.
+ICE servers come with each stream grant (STUN now; TURN once coturn exists). Without TURN the viewer
+and the Pi are expected to be on the same LAN.
 
 Platform network settings:
 
 - **Android:** `INTERNET`, `ACCESS_NETWORK_STATE` and `ACCESS_LOCAL_NETWORK`. Android 17 (API 37)
   blocks LAN connections until the user grants local network access ("Nearby devices"), so the app
-  asks for it when you tap Connect. Plain `ws://` is allowed only in debug builds
+  asks for it at startup. Plain `ws://` is allowed only in debug builds
   (`androidApp/src/debug/res/xml/network_security_config.xml`).
 - **iOS:** `NSLocalNetworkUsageDescription` in `iosApp/iosApp/Info.plist`. iOS shows the local
   network prompt on first use on a real device. Plain `ws://` to IP addresses needs no App
   Transport Security exception.
-- **Browser:** nothing to grant. The page is served over plain HTTP from the dev server, which is
-  fine for `localhost` and LAN testing.
+- **Browser:** nothing to grant. Plain HTTP is fine on the LAN; the viewer uses no capture APIs.
 
 ## Run
 
-Start the signaling server and the streamer first (from the repository root):
+Install the services on the Pi and pair it with your account first (repository `README.md`,
+"Quick start"):
 
 ```sh
-cd pi-signaling-server && make build && ./pi-signaling-server -addr :8080
-# on the Pi: ./pi-streamer -signal-addr "ws://<computer-LAN-IP>:8080/join?room=default"
+./scripts/install-services.sh
 ```
 
 ### Android
@@ -96,7 +97,7 @@ cd pi-signaling-server && make build && ./pi-signaling-server -addr :8080
 ./gradlew :androidApp:installDebug
 ```
 
-Or run `androidApp` from Android Studio. Tap **Connect**, then allow local network access.
+Or run `androidApp` from Android Studio. Allow local network access when asked, sign in and tap **Watch**.
 
 ### iOS (Simulator)
 
@@ -108,7 +109,7 @@ cd iosApp
 xcodebuild -project iosApp.xcodeproj -scheme iosApp -configuration Debug \
   -destination 'platform=iOS Simulator,name=iPhone 17e' -derivedDataPath build/dd build
 xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/PiViewer.app
-xcrun simctl launch booted com.pistream.viewer
+xcrun simctl launch booted org.finanteq.multiplatform.iosApp
 ```
 
 The Xcode build phase "Compile Kotlin Framework" runs
@@ -126,9 +127,9 @@ Development Team ID.
 ./gradlew :webApp:wasmJsBrowserDevelopmentRun
 ```
 
-Open <http://localhost:8081>. The dev server uses port 8081 because the signaling server uses 8080.
-For a static build, run `./gradlew :webApp:wasmJsBrowserDistribution` and serve
-`webApp/build/dist/wasmJs/productionExecutable`.
+Open <http://localhost:8081>. Serving the web viewer from the dev server is the interim way to run
+it; its deployment is decided later. `./gradlew :webApp:wasmJsBrowserDistribution` builds the
+static files into `webApp/build/dist/wasmJs/productionExecutable`.
 
 ## Test
 
@@ -137,21 +138,26 @@ For a static build, run `./gradlew :webApp:wasmJsBrowserDistribution` and serve
 ./gradlew :androidApp:assembleDebug :webApp:wasmJsBrowserDistribution
 ```
 
-The end-to-end checks used during development (real Pi, real camera):
+The end-to-end checks used during development (real Pi, real camera; details in the repository's
+`AGENTS.md`):
 
-- **Browser:** Playwright with Google Chrome. Click Connect at the button's screen position (the
-  Compose canvas covers the accessibility nodes) and poll `getVideoPlaybackQuality()` on the
-  `<video>` element: `totalVideoFrames` should grow by about 30 per second.
-- **Android emulator:** tap with `adb shell input tap`, read the stats line ("638 × 480 · 30 fps ·
-  0 packets lost") with `adb exec-out uiautomator dump /dev/tty`.
-- **iOS Simulator:** [AXe](https://github.com/cameroncooke/AXe) (`axe tap --label Connect --udid
-  <udid>`, `axe describe-ui --udid <udid>`), screenshots with `xcrun simctl io <udid> screenshot`.
+- **Browser:** Playwright with Google Chrome. Compose draws on a canvas: click at the bounding box
+  center of the accessibility node, wait about 0.4 s after focusing a field and type with a small
+  delay, otherwise keystrokes are lost. Poll `getVideoPlaybackQuality()` on the `<video>` element:
+  `totalVideoFrames` should grow by about 30 per second.
+- **Android emulator:** tap with `adb shell input tap`, type with `adb shell input text`, submit
+  the password with `KEYCODE_ENTER`, and read the stats line ("638 × 480 · 30 fps · 0 packets
+  lost") with `adb exec-out uiautomator dump /dev/tty`.
+- **iOS Simulator:** [AXe](https://github.com/cameroncooke/AXe) (`axe tap -x -y`, `axe type`,
+  `axe describe-ui`), screenshots with `xcrun simctl io <udid> screenshot`. The app's bundle ID is
+  `org.finanteq.multiplatform.iosApp`.
 
-Check connect, disconnect, reconnect, a pi-streamer restart, rotation and (browser) a page reload.
+Check sign-in, watch, stop, watch again, a pi-streamer restart (machine offline, then online), a
+signaling server restart (automatic reconnect), a second viewer at the same time, and (browser) a
+page reload.
 
 ## Known limitations
 
-- One viewer per room. pi-signaling-server broadcasts every message to the whole room, so a second
-  viewer also answers pi-streamer's offers and the two viewers take the stream from each other.
-- No automatic reconnect after the signaling connection is lost. Tap Connect.
-- Real-device testing on iOS has not been done yet (simulator only).
+See `docs/TECHNICAL_SPECIFICATION.md` section 15. In short: no HTTPS/TURN yet (LAN only), the
+refresh token is in the plain platform settings store, real-device testing on iOS has not been
+done (simulator only), and the Android emulator decodes at 20-26 fps.

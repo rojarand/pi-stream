@@ -1,33 +1,101 @@
 package com.pistream.viewer.signaling
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
- * Envelope relayed by pi-signaling-server: `{"type", "data", "room"}`.
+ * pi-stream signaling protocol v1 (docs/TECHNICAL_SPECIFICATION.md section 9.2).
  *
- * Flow (pi-streamer is always the offerer, the viewer always answers):
- * - viewer opens `ws://<host>:8080/join?room=<room>`; the server sends `join` to the other members,
- * - pi-streamer sends `offer` (data = [SessionDescription]),
- * - viewer replies `answer` (data = [SessionDescription]),
- * - both sides trickle `candidate` (data = [IceCandidate]).
- *
- * `room` must be set on every outgoing message. Without it the server broadcasts to all clients.
+ * Every message is an [Envelope]. The viewer authenticates with `hello` (access token), receives
+ * `welcome` and a `presence` snapshot, starts streams with `stream.start` (grant from the account
+ * server), answers the machine's `offer` and exchanges `candidate`s. `stream.end` ends a stream.
  */
 @Serializable
-data class SignalMessage(
+data class Envelope(
     val type: String,
-    val data: JsonElement? = null,
-    val room: String? = null,
+    val stream: String? = null,
+    val id: String? = null,
+    val payload: JsonElement = JsonObject(emptyMap()),
 ) {
+    fun <T> decode(serializer: KSerializer<T>): T? =
+        try {
+            SignalingJson.decodeFromJsonElement(serializer, payload)
+        } catch (_: Exception) {
+            null
+        }
+
     companion object {
-        const val OFFER = "offer"
-        const val ANSWER = "answer"
-        const val CANDIDATE = "candidate"
-        const val JOIN = "join"
+        fun <T> of(type: String, serializer: KSerializer<T>, payload: T, stream: String? = null): Envelope =
+            Envelope(type, stream, payload = SignalingJson.encodeToJsonElement(serializer, payload))
     }
 }
+
+object MessageType {
+    const val HELLO = "hello"
+    const val WELCOME = "welcome"
+    const val AUTH = "auth"
+    const val PRESENCE = "presence"
+    const val PRESENCE_CHANGED = "presence.changed"
+    const val INVENTORY_CHANGED = "inventory.changed"
+    const val STREAM_START = "stream.start"
+    const val OFFER = "offer"
+    const val ANSWER = "answer"
+    const val CANDIDATE = "candidate"
+    const val STREAM_END = "stream.end"
+    const val ERROR = "error"
+}
+
+object StreamEndReason {
+    const val STOPPED = "stopped"
+    const val UNAUTHORIZED = "unauthorized"
+    const val CAMERA_UNAVAILABLE = "camera_unavailable"
+    const val MACHINE_OFFLINE = "machine_offline"
+    const val BUSY = "busy"
+    const val FAILED = "failed"
+}
+
+object CloseCode {
+    const val INVALID_MESSAGE = 4400
+    const val UNAUTHORIZED = 4401
+    const val REVOKED = 4403
+    const val TOKEN_EXPIRED = 4408
+}
+
+@Serializable
+data class ClientInfo(val app: String, val version: String)
+
+@Serializable
+data class Hello(val token: String, val client: ClientInfo)
+
+@Serializable
+data class Welcome(val role: String, val id: String)
+
+@Serializable
+data class Auth(val token: String)
+
+@Serializable
+data class MachinePresence(val machineId: String, val online: Boolean)
+
+@Serializable
+data class Presence(val machines: List<MachinePresence> = emptyList())
+
+@Serializable
+data class InventoryChanged(val machineId: String? = null)
+
+@Serializable
+data class StreamStart(val grant: String)
+
+@Serializable
+data class SdpPayload(val sdp: String)
+
+@Serializable
+data class StreamEnd(val reason: String)
+
+@Serializable
+data class ErrorPayload(val code: String, val message: String, val ref: String? = null)
 
 /** `RTCSessionDescriptionInit`: `type` is "offer" or "answer". */
 @Serializable
@@ -36,7 +104,7 @@ data class SessionDescription(
     val sdp: String,
 )
 
-/** `RTCIceCandidateInit`, as produced by browsers and pion. */
+/** `RTCIceCandidateInit`, as produced by browsers, libwebrtc and pion. Also the `candidate` payload. */
 @Serializable
 data class IceCandidate(
     val candidate: String,
@@ -49,43 +117,4 @@ val SignalingJson: Json = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
     encodeDefaults = true
-}
-
-/**
- * Builds the pi-signaling-server join URL from a user-entered server address and room.
- *
- * Accepted server forms: `host:port`, `ws://host:port`, `wss://host:port`, `http(s)://host:port`,
- * optionally ending with `/` or `/join`.
- */
-fun buildJoinUrl(server: String, room: String): String {
-    val trimmedRoom = room.trim()
-    require(trimmedRoom.isNotEmpty()) { "Room name is empty" }
-    var base = server.trim()
-    require(base.isNotEmpty()) { "Signaling server URL is empty" }
-    base = when {
-        base.startsWith("ws://") || base.startsWith("wss://") -> base
-        base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-        base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
-        "://" in base -> throw IllegalArgumentException("Unsupported URL scheme in \"$server\". Use ws:// or wss://")
-        else -> "ws://$base"
-    }
-    require('?' !in base && '#' !in base) { "Enter the server without a query, for example ws://192.168.0.10:8080" }
-    base = base.trimEnd('/').removeSuffix("/join")
-    val hostPart = base.substringAfter("://").substringBefore('/')
-    require(hostPart.isNotEmpty() && ' ' !in hostPart) { "Invalid signaling server address \"$server\"" }
-    return "$base/join?room=${encodeQueryValue(trimmedRoom)}"
-}
-
-private fun encodeQueryValue(value: String): String = buildString {
-    for (byte in value.encodeToByteArray()) {
-        val c = byte.toInt() and 0xFF
-        val ch = c.toChar()
-        if (ch.isLetterOrDigit() && c < 0x80 || ch in "-._~") {
-            append(ch)
-        } else {
-            append('%')
-            append("0123456789ABCDEF"[c shr 4])
-            append("0123456789ABCDEF"[c and 0x0F])
-        }
-    }
 }

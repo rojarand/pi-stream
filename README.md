@@ -1,126 +1,129 @@
 # pi-stream
 
-Live video from a Raspberry Pi camera (or another Linux device with a V4L2 H.264 camera) to Android,
-iOS and browser viewers over WebRTC.
+Live video from a Raspberry Pi camera (or another Linux device with a V4L2 H.264 camera) to the
+owner's Android, iOS and browser viewers over WebRTC, with accounts and machine pairing.
 
 ```text
-Pi camera --> pi-streamer ==== WebRTC media (H.264) ====> pi-viewer (Android / iOS / browser)
-                  |                                            |
-                  +--- WebSocket ---> pi-signaling-server <----+
-                         (offer / answer / ICE candidates only, never media)
+                 HTTP (REST)                        HTTP (REST)
+  pi-viewer  <-------------->  pi-account-server  <-------------->  pi-streamer (Pi + camera)
+ (Android/iOS/                   (PostgreSQL)                              |
+   browser)          WebSocket                          WebSocket          |
+      +------------------->  pi-signaling-server  <-----------------------+
+      |                  (offer / answer / ICE only, never media)          |
+      +=================== WebRTC media (H.264), direct ===================+
 ```
 
 | Directory | What it is |
 | --- | --- |
-| `pi-signaling-server/` | Go WebSocket signaling server. Relays messages between the peers of a room (`/join?room=...`). |
-| `pi-streamer/` | Go sender for the Pi. Reads hardware-encoded H.264 from V4L2 and publishes it with WebRTC (pion). Also contains a plain HTML viewer (`index.html`). See [pi-streamer/README.md](pi-streamer/README.md). |
+| `pi-account-server/` | Go REST service: accounts, sign-in, machine pairing, camera inventory, stream permissions. PostgreSQL. |
+| `pi-signaling-server/` | Go WebSocket service: presence and WebRTC signaling between viewers and machines. |
+| `pi-streamer/` | Go program on the Pi: reads hardware-encoded H.264 from V4L2 and sends it with WebRTC (pion). See [pi-streamer/README.md](pi-streamer/README.md). |
 | `pi-viewer/` | Kotlin Multiplatform viewer for Android, iOS and the browser (Kotlin/Wasm). See [pi-viewer/README.md](pi-viewer/README.md). |
-| `run-servers.sh` | Builds and starts the signaling server on this machine and pi-streamer on the Pi. |
+| `pi-common/` | Go library shared by the three Go programs (token format, message types). |
+| `scripts/` | `install-services.sh` / `uninstall-services.sh`: install or remove all services on the Pi. |
+| `config/development.sh` | Shared defaults for all scripts (Pi ssh destination, ports). |
+| `docs/TECHNICAL_SPECIFICATION.md` | Technical specification of the whole system. |
 
 ## Prerequisites
 
-On the development machine (macOS or Linux):
+The Pi runs everything. The development machine (macOS or Linux) only builds, deploys and runs the
+viewer test clients; it runs no server. It needs:
 
-- Go (`brew install go`) for the servers.
+- Go (`brew install go`) to cross-compile the servers.
 - For the viewer: Android Studio with Android SDK 37, Xcode (iOS), Google Chrome (browser).
-- ssh access to the Pi with a key (no password prompt). The scripts default to
-  `rpi1-ssh`.
+- ssh access to the Pi with a key (no password prompt) and passwordless `sudo` on the Pi. The
+  scripts use `PI_SSH` (default in `config/development.sh`).
 
 On the Pi: a camera with a hardware H.264 encoder on `/dev/video0` (for example the Raspberry Pi
-camera with the `bcm2835_v4l2` driver). Go is not needed on the Pi; the binary is cross-compiled.
+camera with the `bcm2835_v4l2` driver). Go is not needed on the Pi; the binaries are
+cross-compiled. The installer adds PostgreSQL from the distribution's packages.
 
-The development machine, the Pi and the viewers should be on the same local network. There is no
-TURN server.
+The Pi and the viewers should be on the same local network. There is no TURN server and no HTTPS
+yet (they need a domain and router port forwarding).
 
 ## Quick start
 
-### 1. Start the servers
+### 1. Install the services on the Pi
 
 ```sh
-./run-servers.sh
+./scripts/install-services.sh
 ```
 
-This builds and tests both Go programs and starts `pi-signaling-server` on port 8080. It then
-copies `pi-streamer` to the Pi (`~/tmp/pi-streamer`) and starts it there, connected to this
-machine's LAN address. It prints the server address for each kind of viewer and follows both logs.
-Ctrl+C stops both servers.
+This runs the Go tests, cross-compiles, and installs and starts three systemd services on the Pi:
+`pi-account-server` (port 8090, with PostgreSQL, token keys and a nightly database backup),
+`pi-signaling-server` (port 8080) and `pi-streamer`. Run it again after a code change to redeploy;
+each project also has its own `scripts/install-service.sh`.
 
-Other modes:
-
-```sh
-./run-servers.sh --detach   # start both and leave them running in the background
-./run-servers.sh status     # show whether each one is running
-./run-servers.sh stop       # stop both
-```
-
-Settings (environment variables):
+Settings (environment variables, defaults in `config/development.sh`):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PI_SSH` | `rpi1-ssh` | ssh destination of the Pi |
-| `PI_DIR` | `tmp` | directory on the Pi (relative to the home directory) |
+| `PI_SSH` | `zebul@192.168.0.213` | ssh destination of the Pi |
+| `PUBLIC_HOST` | host of `PI_SSH` | address viewers use to reach the Pi |
 | `PI_TARGET` | `pi` | `pi` for 32-bit Raspberry Pi OS (ARMv6, works on every Pi), `pi64` for 64-bit |
-| `PORT` | `8080` | signaling server port |
-| `ROOM` | `default` | signaling room |
-| `SIGNAL_HOST` | detected | address the Pi uses to reach this machine |
+| `PORT`, `ACCOUNT_PORT` | `8080`, `8090` | signaling and account server ports |
+| `MAX_SESSIONS` | `2` (`pi`), `4` (`pi64`) | concurrent viewers per machine |
 | `STREAMER_ARGS` | | extra pi-streamer flags, for example `"-width 1280 -height 720 -bitrate 2500000"` |
 
-Example: `PI_SSH=pi@raspberrypi.local ROOM=garden ./run-servers.sh`.
+### 2. Create an account and pair the Pi
 
-Logs: `.run/pi-signaling-server.log` on this machine, `~/tmp/pfd2.log` on the Pi. A healthy streamer
-logs `camera: 30.0 fps ... 0 dropped` every 10 seconds.
+1. Start a viewer (next section), choose **Create an account**, and sign in.
+2. Tap **Pair a machine**. The app shows a code such as `K7QM-3XPD`, valid for 10 minutes.
+3. Pair the Pi with it:
 
-### 2. Open a viewer
+   ```sh
+   pi-streamer/scripts/pair.sh K7QM-3XPD "Living room"
+   ```
 
-Use **one viewer at a time** per room. pi-streamer serves one viewer, and the signaling server
-sends its offers to everyone in the room, so two viewers take the stream from each other.
+The machine appears in the app within a few seconds, with its camera ("Raspberry Pi camera").
+Rename it or the camera in the app.
 
-| Viewer | How to start | Signaling server to enter |
-| --- | --- | --- |
-| Browser (pi-viewer) | `cd pi-viewer && ./gradlew :webApp:wasmJsBrowserDevelopmentRun`, then open <http://localhost:8081> | `ws://localhost:8080` (default) |
-| Android emulator | `cd pi-viewer && ./gradlew :androidApp:installDebug`, or run `androidApp` in Android Studio | `ws://10.0.2.2:8080` (default) |
-| iOS Simulator | open `pi-viewer/iosApp/iosApp.xcodeproj` in Xcode and run on a simulator | `ws://localhost:8080` (default) |
-| Phone or tablet on the LAN | as above, on the device | `ws://<this machine's LAN IP>:8080` (printed by `run-servers.sh`) |
-| Plain HTML page | open `pi-streamer/index.html` in a browser | `localhost:8080` |
+### 3. Watch
 
-Enter the room (`default`) and tap **Connect**. Video should appear within a couple of seconds.
-The status line under the video shows the resolution, frame rate and packet loss (for example
-`638 × 480 · 30 fps · 0 packets lost`).
+| Viewer | How to start |
+| --- | --- |
+| Browser | `cd pi-viewer && ./gradlew :webApp:wasmJsBrowserDevelopmentRun`, then open <http://localhost:8081> |
+| Android emulator | `cd pi-viewer && ./gradlew :androidApp:installDebug`, or run `androidApp` in Android Studio |
+| iOS Simulator | open `pi-viewer/iosApp/iosApp.xcodeproj` in Xcode and run on a simulator |
+| Phone or tablet on the LAN | as above, on the device |
 
-On Android 17 and later the app asks for local network access ("Nearby devices") on the first
-Connect. Allow it, or the app cannot reach the LAN. On a real iPhone, iOS asks for local network
-access on the first connection; running on a device needs `TEAM_ID` in
+Tap **Watch** next to the camera. Video appears within a couple of seconds; the line under the
+video shows the resolution, frame rate and packet loss (for example
+`638 × 480 · 30 fps · 0 packets lost`). The Pi 1 serves two viewers at a time; a third one gets
+"The machine is busy".
+
+All viewers use the account server set in `pi-viewer/gradle.properties`
+(`pistream.accountServer`); it hands out the signaling address.
+
+On Android 17 and later the app asks for local network access ("Nearby devices") at startup. Allow
+it, or the app cannot reach the LAN. On a real iPhone, iOS asks for local network access on the
+first connection; running on a device needs `TEAM_ID` in
 `pi-viewer/iosApp/Configuration/Config.xcconfig`.
 
-## Install as Raspberry Pi services
-
-For a persistent installation that starts at boot, install both Go applications as systemd services on the reference Raspberry Pi:
+Status and logs:
 
 ```sh
-PI_SSH=rpi1-ssh ./scripts/install-services.sh
+ssh <pi> 'sudo systemctl status pi-account-server pi-signaling-server pi-streamer'
+ssh <pi> 'sudo journalctl -u pi-account-server -u pi-signaling-server -u pi-streamer -f'
 ```
 
-The installer runs tests, cross-compiles for ARMv6 by default, installs the binaries under `/opt/pi-stream/bin`, configures the signaling server on port 8080, configures the streamer to use the colocated signaling server, and enables both services. For 64-bit Raspberry Pi OS use `PI_TARGET=pi64`. Set `ROOM`, `PORT`, `VIDEO_DEVICE` or `STREAMER_ARGS` before invoking the installer to customize the deployment. Remote passwordless `sudo` is required.
+While a viewer watches, a healthy streamer logs `camera /dev/video0: 30.0 fps ... 0 dropped` every
+10 seconds. Without a viewer the camera is off. Remove all services with
+`./scripts/uninstall-services.sh` (the database and the machine credential are kept).
 
-Service documentation and operational details are in [pi-signaling-server/docs/SERVICE_ARCHITECTURE.md](pi-signaling-server/docs/SERVICE_ARCHITECTURE.md) and [pi-streamer/docs/SERVICE_ARCHITECTURE.md](pi-streamer/docs/SERVICE_ARCHITECTURE.md).
+Service details: the `docs/SERVICE_ARCHITECTURE.md` of each application.
+
+## Running the streamer manually (debugging)
+
+To try pi-streamer flags without reinstalling the service. Stop the service first, because the
+camera can only be opened once:
 
 ```sh
-ssh rpi1-ssh 'sudo systemctl status pi-signaling-server pi-streamer'
-ssh rpi1-ssh 'sudo journalctl -u pi-signaling-server -u pi-streamer -f'
-PI_SSH=rpi1-ssh ./scripts/uninstall-services.sh
-```
-
-## Running the servers manually
-
-```sh
-# Signaling server on this machine
-cd pi-signaling-server && make test build && ./pi-signaling-server -addr :8080
-
-# pi-streamer: build, copy, start on the Pi (stop the old process before copying)
 cd pi-streamer && make test pi
-ssh rpi1-ssh 'pkill -x pi-streamer; sleep 1'
-scp pi-streamer rpi1-ssh:tmp/pi-streamer
-ssh rpi1-ssh 'cd tmp; nohup ./pi-streamer -signal-addr "ws://<this-machine-ip>:8080/join?room=default" > pfd2.log 2>&1 < /dev/null &'
+ssh <pi> 'sudo systemctl stop pi-streamer; pkill -x pi-streamer; sleep 1'
+scp pi-streamer <pi>:tmp/pi-streamer
+ssh <pi> 'cd tmp; nohup ./pi-streamer -state-dir /var/lib/pi-stream > pfd2.log 2>&1 < /dev/null &'
+# afterwards: ssh <pi> 'pkill -x pi-streamer; sudo systemctl start pi-streamer'
 ```
 
 Use `pkill -x pi-streamer`, not `pkill -f`, over ssh: `-f` also matches the ssh shell itself.
@@ -128,6 +131,9 @@ Use `pkill -x pi-streamer`, not `pkill -f`, over ssh: `-f` also matches the ssh 
 ## Tests
 
 ```sh
+cd pi-common && go test ./...
+cd pi-account-server && make test               # in-memory store
+pi-account-server/scripts/test-on-pi.sh         # all account server tests on the Pi, including PostgreSQL
 cd pi-signaling-server && make test
 cd pi-streamer && make test
 cd pi-viewer && ./gradlew :shared:allTests      # Android host, iOS simulator and wasmJs (headless Chrome)
@@ -137,9 +143,10 @@ cd pi-viewer && ./gradlew :shared:allTests      # Android host, iOS simulator an
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Viewer stays on "Connecting media" and later shows "No media after 15 s" | Another viewer is connected to the same room (an app left open on the emulator, simulator or another browser tab). Close it. Otherwise check that the viewer can reach the Pi on the network. |
-| "Cannot connect to the signaling server" | Wrong address (the emulator needs `10.0.2.2`, a phone needs the LAN IP), the servers are not running (`./run-servers.sh status`), or on Android local network access was denied. |
-| `run-servers.sh`: "pi-streamer did not connect" | The Pi cannot reach this machine: a firewall blocks port 8080, or the detected address is wrong. Set `SIGNAL_HOST`. |
-| `run-servers.sh`: "port 8080 is used by another program" | Stop that program or use `PORT=8090` (and enter that port in the viewer). |
+| "Cannot reach the account server" on the sign-in screen | The services are not running (`systemctl status` above), the address in `pi-viewer/gradle.properties` is wrong, or on Android local network access was denied. |
+| The machine stays offline after pairing | Check `journalctl -u pi-streamer`: it logs the pairing state and connection errors. |
+| "The machine is busy" | The Pi already serves `MAX_SESSIONS` viewers. Stop another viewer. |
+| Viewer shows "No media after 15 s" | The viewer cannot reach the Pi over the network (WebRTC needs the same LAN until TURN exists). |
+| `install-services.sh` fails at ssh or `sudo` | The Pi needs key-based ssh (no password prompt) and passwordless `sudo`. Check `ssh <pi> sudo -n true`. |
 | Low or uneven frame rate | The Pi 1 has a single slow core. Do not run `htop` or `strace` on it while streaming. See `AGENTS.md` for the debugging recipes. |
-| The IP addresses changed | The LAN uses DHCP. `run-servers.sh` detects this machine's address each time. Check the Pi's address with your router or `ping raspberrypi.local` and set `PI_SSH`. |
+| The Pi's IP address changed | The LAN uses DHCP. Set `PI_SSH`/`PUBLIC_HOST` and `pistream.accountServer`, then reinstall the services and rebuild the viewer. |

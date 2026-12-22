@@ -31,9 +31,9 @@ const (
 // 3.1 matches the profile-level-id 42e01f we advertise in SDP and is
 // decodable by every browser, including iOS Safari.
 const (
-	h264ProfileConstrainedBaseline = 1 // V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE
-	h264Level31                    = 9 // V4L2_MPEG_VIDEO_H264_LEVEL_3_1
-	minKeyFrameRequestGap          = 500 * time.Millisecond
+	h264ProfileConstrainedBaseline = 1           // V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE
+	h264Level31                    = 9           // V4L2_MPEG_VIDEO_H264_LEVEL_3_1
+	minKeyFrameRequestGap          = time.Second // spec section 8.3: at most one forced keyframe per second
 	frameWaitTimeoutSec            = 5
 	// The reader goroutine only copies buffers, so a few are enough. The
 	// library default (256) would hide many seconds of latency.

@@ -3,19 +3,20 @@ package com.pistream.viewer.presentation
 import com.pistream.viewer.webrtc.InboundVideoStats
 import com.pistream.viewer.webrtc.RemoteVideoTrack
 
-enum class ConnectionStatus(val label: String) {
-    Disconnected("Disconnected"),
-    ConnectingSignaling("Connecting to signaling server"),
-    WaitingForOffer("Joined room, waiting for the streamer"),
+enum class StreamStatus(val label: String) {
+    Idle("Not watching"),
+    RequestingAccess("Requesting access"),
+    WaitingForOffer("Waiting for the camera"),
     Negotiating("Negotiating WebRTC"),
     ConnectingMedia("Connecting media"),
-    Connected("Connected"),
+    Connected("Live"),
     Interrupted("Media interrupted, recovering"),
+    Ended("Ended"),
     Failed("Failed"),
     ;
 
-    /** True while a connection attempt or session is running (Disconnect is available). */
-    val isActive: Boolean get() = this != Disconnected && this != Failed
+    /** True while the stream is being set up or running (Stop is available). */
+    val isActive: Boolean get() = this != Idle && this != Ended && this != Failed
 }
 
 data class VideoStats(
@@ -26,12 +27,12 @@ data class VideoStats(
     val packetsLost: Long,
 )
 
-data class ViewerState(
-    val status: ConnectionStatus = ConnectionStatus.Disconnected,
-    /** Remote video from the Linux device's camera; null until the track arrives. */
+data class StreamState(
+    val status: StreamStatus = StreamStatus.Idle,
+    /** Remote video from the machine's camera; null until the track arrives. */
     val video: RemoteVideoTrack? = null,
     val stats: VideoStats? = null,
-    /** Last error shown to the user. Cleared on the next connect. */
+    /** Last error shown to the user. */
     val error: String? = null,
     val log: List<String> = emptyList(),
 )

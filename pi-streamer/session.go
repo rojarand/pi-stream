@@ -12,6 +12,8 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v3"
+
+	"pi-common/protocol"
 )
 
 const (
@@ -31,12 +33,16 @@ var h264Capability = webrtc.RTPCodecCapability{
 	},
 }
 
-// Session is one WebRTC connection to a viewer.
+// signalSender sends a signaling message for this session's stream.
+type signalSender func(msgType string, payload any) error
+
+// Session is one WebRTC connection to a viewer, identified by its stream ID.
 type Session struct {
-	id      int
-	pc      *webrtc.PeerConnection
-	track   *webrtc.TrackLocalStaticRTP
-	capture *VideoCapture
+	id              string
+	pc              *webrtc.PeerConnection
+	track           *webrtc.TrackLocalStaticRTP
+	requestKeyFrame func()
+	send            signalSender
 
 	packetizer rtp.Packetizer
 	connected  atomic.Bool
@@ -61,7 +67,7 @@ type Session struct {
 }
 
 // NewSession creates a peer connection with a video track and sends an offer.
-func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture *VideoCapture, sig *SignalingClient) (*Session, error) {
+func NewSession(id string, api *webrtc.API, iceServers []webrtc.ICEServer, requestKeyFrame func(), send signalSender) (*Session, error) {
 	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
 	if err != nil {
 		return nil, err
@@ -78,12 +84,13 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 	}
 
 	s := &Session{
-		id:           id,
-		pc:           pc,
-		track:        track,
-		capture:      capture,
-		needKeyFrame: true,
-		done:         make(chan struct{}),
+		id:              id,
+		pc:              pc,
+		track:           track,
+		requestKeyFrame: requestKeyFrame,
+		send:            send,
+		needKeyFrame:    true,
+		done:            make(chan struct{}),
 		// Payload type and SSRC are overwritten by TrackLocalStaticRTP.
 		packetizer: rtp.NewPacketizer(rtpMTU, 0, 0, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), h264ClockRate),
 	}
@@ -91,11 +98,11 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 	go s.readRTCP(sender)
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		log.Printf("[session %d] peer connection state: %s", id, state)
+		log.Printf("[session %s] peer connection state: %s", id, state)
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.connected.Store(true)
-			capture.RequestKeyFrame()
+			requestKeyFrame()
 		case webrtc.PeerConnectionStateDisconnected:
 			// May recover; pion moves to Failed if it does not.
 			s.connected.Store(false)
@@ -115,7 +122,7 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 			return
 		}
 		s.mu.Unlock()
-		s.sendCandidate(sig, init)
+		s.sendCandidate(init)
 	})
 
 	offer, err := pc.CreateOffer(nil)
@@ -127,7 +134,7 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 		s.Close()
 		return nil, err
 	}
-	if err := sig.Send("offer", pc.LocalDescription()); err != nil {
+	if err := send(protocol.TypeOffer, protocol.SDP{SDP: pc.LocalDescription().SDP}); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -137,15 +144,15 @@ func NewSession(id int, api *webrtc.API, iceServers []webrtc.ICEServer, capture 
 	s.pendingLocal = nil
 	s.mu.Unlock()
 	for _, c := range early {
-		s.sendCandidate(sig, c)
+		s.sendCandidate(c)
 	}
-	log.Printf("[session %d] offer sent, waiting for viewer", id)
+	log.Printf("[session %s] offer sent, waiting for viewer", id)
 	return s, nil
 }
 
-func (s *Session) sendCandidate(sig *SignalingClient, c webrtc.ICECandidateInit) {
-	if err := sig.Send("candidate", c); err != nil {
-		log.Printf("[session %d] send candidate: %v", s.id, err)
+func (s *Session) sendCandidate(c webrtc.ICECandidateInit) {
+	if err := s.send(protocol.TypeCandidate, protocol.Candidate{Candidate: c.Candidate, SDPMid: c.SDPMid, SDPMLineIndex: c.SDPMLineIndex}); err != nil {
+		log.Printf("[session %s] send candidate: %v", s.id, err)
 	}
 }
 
@@ -156,22 +163,22 @@ func (s *Session) readRTCP(sender *webrtc.RTPSender) {
 		pkts, _, err := sender.ReadRTCP()
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
-				log.Printf("[session %d] RTCP read ended: %v", s.id, err)
+				log.Printf("[session %s] RTCP read ended: %v", s.id, err)
 			}
 			return
 		}
 		for _, p := range pkts {
 			switch p.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				s.capture.RequestKeyFrame()
+				s.requestKeyFrame()
 			}
 		}
 	}
 }
 
 // SetAnswer applies the viewer's answer and any candidates that arrived early.
-func (s *Session) SetAnswer(answer webrtc.SessionDescription) error {
-	if err := s.pc.SetRemoteDescription(answer); err != nil {
+func (s *Session) SetAnswer(sdp string) error {
+	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: sdp}); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -181,10 +188,10 @@ func (s *Session) SetAnswer(answer webrtc.SessionDescription) error {
 	s.mu.Unlock()
 	for _, c := range pending {
 		if err := s.pc.AddICECandidate(c); err != nil {
-			log.Printf("[session %d] add candidate: %v", s.id, err)
+			log.Printf("[session %s] add candidate: %v", s.id, err)
 		}
 	}
-	log.Printf("[session %d] answer applied", s.id)
+	log.Printf("[session %s] answer applied", s.id)
 	return nil
 }
 
@@ -210,11 +217,11 @@ func (s *Session) WriteFrame(f Frame) {
 	}
 	if s.needKeyFrame {
 		if !f.IsKeyFrame || !f.HasParams {
-			s.capture.RequestKeyFrame()
+			s.requestKeyFrame()
 			return
 		}
 		s.needKeyFrame = false
-		log.Printf("[session %d] starting video at keyframe", s.id)
+		log.Printf("[session %s] starting video at keyframe", s.id)
 	}
 
 	// RTP timestamps follow the real capture clock, so the browser's
@@ -228,7 +235,7 @@ func (s *Session) WriteFrame(f Frame) {
 	for _, p := range s.packetizer.Packetize(f.Data, 0) {
 		p.Timestamp = ts
 		if err := s.track.WriteRTP(p); err != nil && !errors.Is(err, io.ErrClosedPipe) {
-			log.Printf("[session %d] write RTP: %v", s.id, err)
+			log.Printf("[session %s] write RTP: %v", s.id, err)
 			return
 		}
 	}
@@ -245,9 +252,9 @@ func (s *Session) Close() {
 		close(s.done)
 		go func() {
 			if err := s.pc.Close(); err != nil {
-				log.Printf("[session %d] close: %v", s.id, err)
+				log.Printf("[session %s] close: %v", s.id, err)
 			}
 		}()
-		log.Printf("[session %d] closed", s.id)
+		log.Printf("[session %s] closed", s.id)
 	})
 }

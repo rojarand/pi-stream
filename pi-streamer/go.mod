@@ -2,6 +2,10 @@ module pi-streamer
 
 go 1.26.1
 
+require pi-common v0.0.0
+
+replace pi-common => ../pi-common
+
 require (
 	github.com/blackjack/webcam v0.6.1 // Added for webcam support
 	github.com/gorilla/websocket v1.5.3

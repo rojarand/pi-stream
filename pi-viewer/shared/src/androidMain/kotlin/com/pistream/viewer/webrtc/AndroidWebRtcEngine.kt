@@ -44,7 +44,7 @@ class AndroidWebRtcEngine private constructor(context: Context) : WebRtcEngine {
             .createPeerConnectionFactory()
     }
 
-    override fun createPeerSession(iceServers: List<String>): PeerSession =
+    override fun createPeerSession(iceServers: List<IceServer>): PeerSession =
         AndroidPeerSession(factory, iceServers, eglBase.eglBaseContext)
 
     companion object {
@@ -88,7 +88,7 @@ class AndroidRemoteVideoTrack internal constructor(
 
 private class AndroidPeerSession(
     factory: PeerConnectionFactory,
-    iceServers: List<String>,
+    iceServers: List<IceServer>,
     private val eglContext: EglBase.Context,
 ) : PeerSession {
 
@@ -130,7 +130,14 @@ private class AndroidPeerSession(
 
     private val peerConnection: PeerConnection = run {
         val config = PeerConnection.RTCConfiguration(
-            iceServers.map { PeerConnection.IceServer.builder(it).createIceServer() },
+            iceServers.map { server ->
+                PeerConnection.IceServer.builder(server.urls)
+                    .apply {
+                        server.username?.let { setUsername(it) }
+                        server.credential?.let { setPassword(it) }
+                    }
+                    .createIceServer()
+            },
         ).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }

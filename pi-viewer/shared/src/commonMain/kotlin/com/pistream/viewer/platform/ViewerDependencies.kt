@@ -6,11 +6,9 @@ import com.pistream.viewer.webrtc.WebRtcEngine
 class ViewerDependencies(
     val webRtc: WebRtcEngine,
     val settings: SettingsStore,
-    /** Initial signaling server shown on first launch, for example `ws://10.0.2.2:8080` on the emulator. */
-    val defaultServerUrl: String,
 )
 
-/** Small key-value store for the last used server and room. */
+/** Small key-value store; holds the refresh token and the last used email. */
 interface SettingsStore {
     fun load(key: String): String?
 

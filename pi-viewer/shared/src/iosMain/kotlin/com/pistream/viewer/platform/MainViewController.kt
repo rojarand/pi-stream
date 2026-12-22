@@ -14,8 +14,6 @@ private val dependencies: ViewerDependencies by lazy {
             override fun load(key: String): String? = defaults.stringForKey(key)
             override fun save(key: String, value: String) = defaults.setObject(value, forKey = key)
         },
-        // The iOS Simulator shares the Mac's network, so a signaling server on the Mac is localhost.
-        defaultServerUrl = "ws://localhost:8080",
     )
 }
 
