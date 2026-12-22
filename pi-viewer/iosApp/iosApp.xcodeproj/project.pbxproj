@@ -7,42 +7,33 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		54593198226518C64080E84B = {
-			isa = PBXBuildFile;
-			productRef = 30AB45080BA645EA26D2F295;
-		};
+		54593198226518C64080E84B /* KotlinMultiplatformLinkedPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 30AB45080BA645EA26D2F295 /* KotlinMultiplatformLinkedPackage */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		0EE2C23FF53060E295D49FA1 = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.application;
-			includeInIndex = 0;
-			path = PiViewer.app;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
+		0EE2C23FF53060E295D49FA1 /* PiViewer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PiViewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		FDA7D9645E9545EF76A6251B = {
+		FDA7D9645E9545EF76A6251B /* Exceptions for "iosApp" folder in "iosApp" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = A4B20BFF6DA1D2313C0C866B;
+			target = A4B20BFF6DA1D2313C0C866B /* iosApp */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		2307A905A70820F5EE9C909B = {
+		2307A905A70820F5EE9C909B /* iosApp */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				FDA7D9645E9545EF76A6251B,
+				FDA7D9645E9545EF76A6251B /* Exceptions for "iosApp" folder in "iosApp" target */,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
 		};
-		F0AF9963A50AE4ABCBB8813F = {
+		F0AF9963A50AE4ABCBB8813F /* Configuration */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Configuration;
 			sourceTree = "<group>";
@@ -50,11 +41,11 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		2092F467A4EF9EBA9199B751 = {
+		2092F467A4EF9EBA9199B751 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				54593198226518C64080E84B,
+				54593198226518C64080E84B /* KotlinMultiplatformLinkedPackage in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -64,16 +55,16 @@
 		18F28C028C3AFFED743DFF27 = {
 			isa = PBXGroup;
 			children = (
-				F0AF9963A50AE4ABCBB8813F,
-				2307A905A70820F5EE9C909B,
-				4A0C41553735BA2BD301E2B1,
+				F0AF9963A50AE4ABCBB8813F /* Configuration */,
+				2307A905A70820F5EE9C909B /* iosApp */,
+				4A0C41553735BA2BD301E2B1 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		4A0C41553735BA2BD301E2B1 = {
+		4A0C41553735BA2BD301E2B1 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				0EE2C23FF53060E295D49FA1,
+				0EE2C23FF53060E295D49FA1 /* PiViewer.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -81,34 +72,34 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A4B20BFF6DA1D2313C0C866B = {
+		A4B20BFF6DA1D2313C0C866B /* iosApp */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A0BCFD0FB7C87E920CA5314D;
+			buildConfigurationList = A0BCFD0FB7C87E920CA5314D /* Build configuration list for PBXNativeTarget "iosApp" */;
 			buildPhases = (
-				D19A7F2BA7BCB8C251F100FC,
-				E144EBDFD8D8AAB37F835DFA,
-				2092F467A4EF9EBA9199B751,
-				4CB46933E5B9D3A07145A9B0,
+				D19A7F2BA7BCB8C251F100FC /* Compile Kotlin Framework */,
+				E144EBDFD8D8AAB37F835DFA /* Sources */,
+				2092F467A4EF9EBA9199B751 /* Frameworks */,
+				4CB46933E5B9D3A07145A9B0 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				2307A905A70820F5EE9C909B,
+				2307A905A70820F5EE9C909B /* iosApp */,
 			);
 			name = iosApp;
 			packageProductDependencies = (
-				30AB45080BA645EA26D2F295,
+				30AB45080BA645EA26D2F295 /* KotlinMultiplatformLinkedPackage */,
 			);
 			productName = iosApp;
-			productReference = 0EE2C23FF53060E295D49FA1;
+			productReference = 0EE2C23FF53060E295D49FA1 /* PiViewer.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		EA348E9A5BECC70F31DEAB0D = {
+		EA348E9A5BECC70F31DEAB0D /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
@@ -120,7 +111,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 8E704BA51FD2B88A93C4BDA1;
+			buildConfigurationList = 8E704BA51FD2B88A93C4BDA1 /* Build configuration list for PBXProject "iosApp" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -130,20 +121,20 @@
 			mainGroup = 18F28C028C3AFFED743DFF27;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				BB05E449194F2724465C90F6,
+				BB05E449194F2724465C90F6 /* XCLocalSwiftPackageReference "KotlinMultiplatformLinkedPackage" */,
 			);
 			preferredProjectObjectVersion = 77;
-			productRefGroup = 4A0C41553735BA2BD301E2B1;
+			productRefGroup = 4A0C41553735BA2BD301E2B1 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A4B20BFF6DA1D2313C0C866B,
+				A4B20BFF6DA1D2313C0C866B /* iosApp */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		4CB46933E5B9D3A07145A9B0 = {
+		4CB46933E5B9D3A07145A9B0 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -153,7 +144,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		D19A7F2BA7BCB8C251F100FC = {
+		D19A7F2BA7BCB8C251F100FC /* Compile Kotlin Framework */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -175,7 +166,7 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E144EBDFD8D8AAB37F835DFA = {
+		E144EBDFD8D8AAB37F835DFA /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -185,9 +176,9 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		4F57D0AA016C54DD61DFF042 = {
+		4F57D0AA016C54DD61DFF042 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReferenceAnchor = F0AF9963A50AE4ABCBB8813F;
+			baseConfigurationReferenceAnchor = F0AF9963A50AE4ABCBB8813F /* Configuration */;
 			baseConfigurationReferenceRelativePath = Config.xcconfig;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -250,61 +241,77 @@
 			};
 			name = Debug;
 		};
-		86849AB880007B6D40EA0DE7 = {
+		86849AB880007B6D40EA0DE7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "${TEAM_ID}";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=iphoneos*]" = Y32FVQX4VS;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iosApp/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Pi Viewer";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pi Viewer connects to the signaling server and receives the live camera stream from devices on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.finanteq.multiplatform.iosApp;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Kotlin Multiplatform Workshops";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
-		97D0E085CAD634ADEDB12301 = {
+		97D0E085CAD634ADEDB12301 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "${TEAM_ID}";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=iphoneos*]" = Y32FVQX4VS;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iosApp/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Pi Viewer";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pi Viewer connects to the signaling server and receives the live camera stream from devices on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.finanteq.multiplatform.iosApp;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Kotlin Multiplatform Workshops";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
-		F7B778340F589F4B5D0180FA = {
+		F7B778340F589F4B5D0180FA /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReferenceAnchor = F0AF9963A50AE4ABCBB8813F;
+			baseConfigurationReferenceAnchor = F0AF9963A50AE4ABCBB8813F /* Configuration */;
 			baseConfigurationReferenceRelativePath = Config.xcconfig;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -363,20 +370,20 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		8E704BA51FD2B88A93C4BDA1 = {
+		8E704BA51FD2B88A93C4BDA1 /* Build configuration list for PBXProject "iosApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				4F57D0AA016C54DD61DFF042,
-				F7B778340F589F4B5D0180FA,
+				4F57D0AA016C54DD61DFF042 /* Debug */,
+				F7B778340F589F4B5D0180FA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A0BCFD0FB7C87E920CA5314D = {
+		A0BCFD0FB7C87E920CA5314D /* Build configuration list for PBXNativeTarget "iosApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				86849AB880007B6D40EA0DE7,
-				97D0E085CAD634ADEDB12301,
+				86849AB880007B6D40EA0DE7 /* Debug */,
+				97D0E085CAD634ADEDB12301 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -384,18 +391,18 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		BB05E449194F2724465C90F6 = {
+		BB05E449194F2724465C90F6 /* XCLocalSwiftPackageReference "KotlinMultiplatformLinkedPackage" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = KotlinMultiplatformLinkedPackage;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		30AB45080BA645EA26D2F295 = {
+		30AB45080BA645EA26D2F295 /* KotlinMultiplatformLinkedPackage */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = KotlinMultiplatformLinkedPackage;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = EA348E9A5BECC70F31DEAB0D;
+	rootObject = EA348E9A5BECC70F31DEAB0D /* Project object */;
 }
